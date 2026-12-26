@@ -6,6 +6,7 @@ import type { Data, DayRecord, SessionType } from './model';
 import { live } from './model';
 import type { DueTest } from './maxtests';
 import type { Position } from './position';
+import { dayFinished } from './schedule';
 import type { CardioRx, SessionPlan } from './session';
 
 export type TaskInput = 'steps' | 'weight' | 'waist' | 'cardio' | 'mobility' | 'code';
@@ -100,7 +101,7 @@ export function buildTasks(ctx: TaskContext): { training: Task[]; mind: Task[] }
     else if (!plan.code) label = 'Rest · walk';
     else if (plan.mods.recovery) label = 'Recovery · walk, back reset, breathe';
     else label = `${plan.title} · ${type ?? plan.mods.type}`;
-    training.push(t({ id: 'session', label, group: 'training', tone: plan.tone, done: !!day?.sessionDone || (!plan.code && ticked(day, 'session')), link: '#/train', sub: plan.code && !plan.mods.recovery ? plan.kind : undefined }));
+    training.push(t({ id: 'session', label, group: 'training', tone: plan.tone, done: dayFinished(day, plan.code2) || (!plan.code && ticked(day, 'session')), link: '#/train', sub: plan.code && !plan.mods.recovery ? plan.kind : undefined }));
   }
 
   const cardioRx = [...(before || paused ? [] : plan.cardio), ...(ctx.extraCardio ?? [])];

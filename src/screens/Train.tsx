@@ -4,36 +4,38 @@ import type { ScreenProps } from '../App';
 import { addDays, diffDays, formatShort, startOfWeek, weekday, weekdayName, weekdayShort } from '../engine/dates';
 import { e1rmFor } from '../engine/loads';
 import { unitsOf } from '../engine/units';
+import { isEarlier, serveSession } from '../engine/compose';
 import type { Data, Feel, Mark } from '../engine/model';
 import { live } from '../engine/model';
 import { getPosition, pausesOf } from '../engine/position';
-import { doneThisWeek, scheduledCode, skippedThisWeek, todayChoices, withChoice, type WeekChoice } from '../engine/schedule';
-import { buildSession, dayTemplate, modsForType, type PlannedExercise, type SessionPlan } from '../engine/session';
+import { blankRows, byTicks, loggedOn } from '../engine/record';
+import { codesDone, dayFinished, doneThisWeek, pairName, scheduledCode, scheduledExtra, skippedThisWeek, todayChoices, withChoice, type WeekChoice } from '../engine/schedule';
+import { dayTemplate, modsForType, type PlannedExercise, type SessionPlan } from '../engine/session';
 import type { DayView } from '../engine/today';
 import { BLOCKS, HEAVY_SESSIONS, LIFTS, PHASE_LABEL, PHASE_TONE, PLAN_START, SESSION_TONE, TPL_LABEL, TPL_TONE } from '../plan';
 import { BACK_RESET, MOBILITY_DAILY } from '../plan/content';
 import { takesLoad } from '../plan/exercises';
-import type { ISODate, LiftKey } from '../plan/types';
-import { applyAction, chooseSession, finishSession, logCardio, logExercise, markExercise, pausePlan, reopenSession, resumePlan, setMobility, setTravel, tickSet, undoWeekChange, unlogExercise } from '../state/actions';
-import { go, startRest } from '../state/hooks';
+import type { ISODate, LiftKey, SessionCode } from '../plan/types';
+import { applyAction, chooseSecond, chooseSession, finishSession, logCardio, logExercise, markExercise, pausePlan, reopenSession, resumePlan, setMobility, setTravel, tickSet, undoWeekChange, unlogExercise } from '../state/actions';
+import { go, startRest, stopRest } from '../state/hooks';
 import { Card, Chip, Fold, NumInput, Seg, Sheet, SectionTitle, Tick, Toggle, Why, cx } from '../ui/kit';
+import { CatchUpCard, DayOptions, doseText, loggingNote, Rounds, SecondSheet, TimeSheet, useCatchUp } from './flex';
 import { DecisionBadge, InsightCard } from './parts';
 import { STATUS_TONE, weekGoalCheck } from '../recovery/goal';
 import { RecoveryTrainSlot } from '../recovery/ui/slots';
 
 const restText = (s: number) => (s >= 60 ? `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}` : `0:${String(s).padStart(2, '0')}`);
-export const doseText = (e: { sets: number; reps: number | string | null; work_s?: number; perSide?: boolean; loadNote?: string }) => {
-  if (e.reps != null) return `${e.sets} × ${e.reps}${e.perSide ? ' /side' : ''}`;
-  if (e.work_s && e.work_s >= 120) return `${e.sets} rounds`;
-  return `${e.sets} sets`;
-};
 
 export function Train({ data, view, route }: ScreenProps) {
   const { session } = view;
   const [pauseOpen, setPauseOpen] = useState(route[1] === 'pause');
   const [pickOpen, setPickOpen] = useState(false);
+  const [timeOpen, setTimeOpen] = useState(false);
+  /** The day the second-session sheet is open for. */
+  const [secondOn, setSecondOn] = useState<ISODate | null>(null);
   const day = data.days.get(view.date);
-  const canPick = view.pos.status === 'active' && weekday(view.date) <= 5 && !day?.sessionDone;
+  // With two sessions planned, the second one is changed or taken off first.
+  const canPick = view.pos.status === 'active' && weekday(view.date) <= 5 && !day?.sessionDone && !view.extra;
   // The missed-session offer has its own card below, so it never drops out or stays closed.
   const sessionInsights = view.insights.filter((i) => (i.area === 'session' || i.area === 'safety') && i.id !== view.offer?.id);
   const adjustments = useMemo(() => {
@@ -48,7 +50,8 @@ export function Train({ data, view, route }: ScreenProps) {
   return (
     <div className="stack">
       <DecisionBadge view={view} />
-      <MissedSession view={view} />
+      <MissedSession view={view} data={data} />
+      <CatchUpCard view={view} data={data} />
       {sessionInsights.slice(0, 3).map((i) => (
         <InsightCard key={i.id} insight={i} date={view.date} />
       ))}
@@ -73,6 +76,7 @@ export function Train({ data, view, route }: ScreenProps) {
           <Shuffle size={16} /> Pick another session
         </button>
       )}
+      <DayOptions view={view} data={data} onSecond={() => setSecondOn(view.date)} onTime={() => setTimeOpen(true)} />
       <SessionCard view={view} data={data} />
 
       {adjustments.length > 0 && (
@@ -87,9 +91,11 @@ export function Train({ data, view, route }: ScreenProps) {
       )}
 
       <CardioMobility view={view} data={data} />
-      <RestOfWeek view={view} data={data} onPick={canPick ? () => setPickOpen(true) : undefined} />
+      <RestOfWeek view={view} data={data} onPick={canPick ? () => setPickOpen(true) : undefined} onSecond={setSecondOn} />
       <NextBlock view={view} />
       <SessionPicker view={view} data={data} open={pickOpen} onClose={() => setPickOpen(false)} />
+      <SecondSheet view={view} data={data} on={secondOn} onClose={() => setSecondOn(null)} />
+      <TimeSheet view={view} data={data} open={timeOpen} onClose={() => setTimeOpen(false)} />
       <PauseSheet open={pauseOpen} onClose={() => { setPauseOpen(false); if (route[1] === 'pause') go('train'); }} data={data} date={view.date} />
     </div>
   );
@@ -141,6 +147,11 @@ function SessionCard({ view, data }: { view: DayView; data: Data }) {
     );
   }
   const doneCount = s.exercises.filter((e) => isDone(e, view.date, data)).length;
+  const finished = dayFinished(day, s.code2);
+  // A finished day written down set by set is a record: Reopen changes it.
+  const locked = finished && !!day?.exact;
+  const row = (ex: PlannedExercise) => <ExerciseRow key={`${ex.key}:${data.profile?.units ?? 'kg'}`} ex={ex} date={view.date} data={data} locked={locked} />;
+  const earlier = s.exercises.filter(isEarlier);
   return (
     <section className="section" aria-label="Today's session" style={{ marginTop: 6 }}>
       <Card className="flat">
@@ -149,8 +160,8 @@ function SessionCard({ view, data }: { view: DayView; data: Data }) {
             <div className="k">{weekdayName(view.date)} · {s.kind}</div>
             <div className="n">{s.title}</div>
           </div>
-          <div style={{ textAlign: 'right' }}>
-            <div className="k">{doneCount}/{s.exercises.length} done</div>
+          <div style={{ textAlign: 'right', ...(s.code2 ? { flexShrink: 0 } : {}) }}>
+            <div className="k">{doneCount}/{s.exercises.length}{s.code2 ? '' : ' done'}</div>
             <div className="k">{s.exercises.reduce((n, e) => n + e.sets, 0)} sets</div>
           </div>
         </div>
@@ -158,9 +169,13 @@ function SessionCard({ view, data }: { view: DayView; data: Data }) {
           {s.focus}
           {s.notes.map((n) => <div key={n} style={{ color: 'var(--gold)', marginTop: 4 }}>{n}</div>)}
         </div>
-        {s.exercises.map((ex) => (
-          <ExerciseRow key={`${ex.key}:${data.profile?.units ?? 'kg'}`} ex={ex} date={view.date} data={data} />
-        ))}
+        <Rounds plan={s} data={data} locked={locked} />
+        {s.exercises.filter((e) => !isEarlier(e)).map(row)}
+        {earlier.length > 0 && (
+          <div className="ex">
+            <Fold title={<span className="small muted">Done earlier · {earlier.length} exercise{earlier.length === 1 ? '' : 's'}</span>}>{earlier.map(row)}</Fold>
+          </div>
+        )}
         {s.skipped.length > 0 && (
           <div className="ex skipped">
             <div className="label">Skipped today</div>
@@ -170,20 +185,21 @@ function SessionCard({ view, data }: { view: DayView; data: Data }) {
           </div>
         )}
         <div style={{ padding: 14 }}>
-          {day?.sessionDone ? (
+          {day?.sessionDone && (
             <div className="row between">
-              <Chip tone="moss"><Check size={14} /> Session done{day.feedback?.rpe ? ` · RPE ${day.feedback.rpe}` : ''}</Chip>
+              <Chip tone="moss"><Check size={14} /> {finished ? (s.code2 ? 'Both sessions done' : 'Session done') : `${day.sessionCode} done`}{day.feedback?.rpe ? ` · RPE ${day.feedback.rpe}` : ''}</Chip>
               <button className="link-btn" onClick={() => void reopenSession(view.date)}>Reopen</button>
             </div>
-          ) : (
-            <button className="btn primary block" onClick={() => setFinishing(true)}>
-              <Check size={18} /> Finish session
+          )}
+          {!finished && (
+            <button className="btn primary block" style={day?.sessionDone ? { marginTop: 10 } : undefined} onClick={() => setFinishing(true)}>
+              <Check size={18} /> {day?.sessionDone ? `Finish ${s.code2}` : 'Finish session'}
             </button>
           )}
-          <div className="tiny muted center" style={{ marginTop: 8 }}>Logging is never required. Skipped exercises count at the suggested weight.</div>
+          <div className="tiny muted center" style={{ marginTop: 8 }}>{locked ? 'Saved set by set. Reopen to change it.' : loggingNote(s)}</div>
         </div>
       </Card>
-      <FeedbackSheet open={finishing} onClose={() => setFinishing(false)} plan={s} view={view} />
+      <FeedbackSheet key={byTicks(s) ? `own:${!!day?.sessionDone}` : 'plan'} open={finishing} onClose={() => setFinishing(false)} plan={s} view={view} data={data} />
     </section>
   );
 }
@@ -194,7 +210,7 @@ const isDone = (ex: PlannedExercise, date: ISODate, data: Data) => {
   return (data.days.get(date)?.session?.[ex.key] ?? 0) >= ex.sets;
 };
 
-function ExerciseRow({ ex, date, data }: { ex: PlannedExercise; date: ISODate; data: Data }) {
+function ExerciseRow({ ex, date, data, locked }: { ex: PlannedExercise; date: ISODate; data: Data; locked?: boolean }) {
   const logged = loggedToday(ex.name, date, data);
   const setsDone = data.days.get(date)?.session?.[ex.key] ?? 0;
   const hasLoad = takesLoad(ex.equipment) && ex.role !== 'test';
@@ -209,7 +225,14 @@ function ExerciseRow({ ex, date, data }: { ex: PlannedExercise; date: ISODate; d
   const tickSetAt = (i: number) => {
     const next = setsDone > i ? i : i + 1;
     void tickSet(date, ex.key, next);
-    if (next > setsDone && next < ex.sets) startRest(ex.rest_s, `${ex.name} · set ${next} of ${ex.sets}`);
+    if (next > setsDone) {
+      // First half of a pair: straight to its partner. Second half: rest, then back. Sets left over are done alone.
+      const p = ex.pair;
+      const lead = p?.tag.endsWith('1');
+      if (p && lead && next <= p.sets) startRest(ex.rest_s, p.with, { title: 'Switch to', over: 'Now' });
+      else if (p && !lead && next < p.sets) startRest(ex.rest_s, `Then ${p.with}`);
+      else if (next < ex.sets) startRest(p?.alone_s ?? ex.rest_s, `${ex.name} · set ${next} of ${ex.sets}`);
+    }
     if (next >= ex.sets && hasLoad && !logged && shown != null) void logExercise(date, ex, u.fromDisplay(shown));
   };
   const tickExercise = (on: boolean) => {
@@ -223,7 +246,7 @@ function ExerciseRow({ ex, date, data }: { ex: PlannedExercise; date: ISODate; d
   return (
     <div className={cx('ex', done && 'done', tone && `t-${tone}`)}>
       <div className="row" style={{ alignItems: 'flex-start' }}>
-        <Tick on={done} label={`${ex.name} done`} tone={tone ?? 'moss'} onChange={tickExercise} />
+        <Tick on={done} label={`${ex.name} done`} tone={tone ?? 'moss'} onChange={tickExercise} disabled={locked} />
         <div className="grow">
           <div className="name">{ex.name}</div>
           {ex.originalName !== ex.name && <div className="orig">Garmin: {ex.originalName}</div>}
@@ -233,6 +256,7 @@ function ExerciseRow({ ex, date, data }: { ex: PlannedExercise; date: ISODate; d
           <div className="rest">{ex.rest_s ? `Rest ${restText(ex.rest_s)}` : ex.restNote ?? ''}</div>
         </div>
       </div>
+      {ex.pair && <div className="small"><span className="muted">{ex.pair.tag} · alternate with</span> {ex.pair.with}</div>}
       <div className="chips">
         {ex.role !== 'test' && ex.role !== 'finisher' && <Chip tone="ember">RIR {ex.rir}</Chip>}
         {ex.loadNote && <Chip plain>{ex.loadNote}</Chip>}
@@ -243,7 +267,7 @@ function ExerciseRow({ ex, date, data }: { ex: PlannedExercise; date: ISODate; d
       {ex.note && <div className="small muted">{ex.note}</div>}
       {(hasLoad || ex.load?.kg != null) && (
         <div className="loadrow">
-          {hasLoad && (
+          {hasLoad && !locked && (
             <div className="kg">
               <button aria-label="Lighter" onClick={() => setShown(Math.max(0, Math.round(((shown ?? suggested ?? 0) - step) * 100) / 100))}>
                 <Minus size={18} />
@@ -254,8 +278,8 @@ function ExerciseRow({ ex, date, data }: { ex: PlannedExercise; date: ISODate; d
               </button>
             </div>
           )}
-          <span className="tiny muted">{ex.load?.added ? `${u.label} added` : u.label}</span>
-          {!hasLoad && ex.load?.kg != null && <span className="num">{u.w(ex.load.kg)}</span>}
+          {!locked && <span className="tiny muted">{ex.load?.added ? `${u.label} added` : u.label}</span>}
+          {(!hasLoad || locked) && (logged ?? ex.load)?.kg != null && <span className="num">{u.w((logged ?? ex.load)?.kg as number)}</span>}
           {ex.load?.badgeText && (
             <Chip tone={ex.load.badge === 'up' ? 'moss' : ex.load.badge === 'down' ? 'ember' : 'gold'} title={ex.load.badgeReason}>
               {ex.load.badgeText}
@@ -267,7 +291,7 @@ function ExerciseRow({ ex, date, data }: { ex: PlannedExercise; date: ISODate; d
       )}
       {ex.load && ex.load.why.length > 0 && <Why lines={ex.load.why} label="Why this load?" />}
       <RecoveryTrainSlot data={data} date={date} ex={ex} />
-      {ex.sets > 1 && (
+      {ex.sets > 1 && !locked && (
         <div className="sets" role="group" aria-label="Sets">
           {Array.from({ length: ex.sets }, (_, i) => (
             <button key={i} className={cx('setdot', i < setsDone && 'on')} aria-pressed={i < setsDone} aria-label={`Set ${i + 1}`} onClick={() => tickSetAt(i)}>
@@ -296,12 +320,27 @@ const FEELS: { value: Feel; label: string }[] = [
   { value: 'hard', label: 'Hard' },
 ];
 
-function FeedbackSheet({ open, onClose, plan, view }: { open: boolean; onClose: () => void; plan: SessionPlan; view: DayView }) {
+function FeedbackSheet({ open, onClose, plan, view, data }: { open: boolean; onClose: () => void; plan: SessionPlan; view: DayView; data: Data }) {
   const [rpe, setRpe] = useState<number | undefined>();
   const [lifts, setLifts] = useState<Partial<Record<LiftKey, Feel>>>({});
+  // Two sessions or a short one: only some exercises ticked, so ask about the others instead of guessing.
+  const [rest, setRest] = useState<'did' | 'skipped' | undefined>();
+  const day = data.days.get(view.date);
+  const blank = byTicks(plan) ? blankRows(plan, day, loggedOn(view.date, data)) : [];
+  // Nothing ticked all day, or nothing of the second session: all of it counts, as on any other day.
+  const none = blank.length > 0 && blank.length === plan.exercises.filter((e) => e.role !== 'test' && !(day?.sessionDone && isEarlier(e))).length;
+  const ask = blank.length > 0 && !none;
   return (
     <Sheet open={open} title="How was it?" onClose={onClose}>
       <div className="stack">
+        {ask && (
+          <div>
+            <div className="label" style={{ marginBottom: 6 }}>Not ticked</div>
+            <div className="small muted" style={{ marginBottom: 6 }}>{blank.map((e) => e.name).join(' · ')}</div>
+            <Seg label="Exercises not ticked" tone="moss" value={rest} onChange={setRest} options={[{ value: 'did', label: 'Did them' }, { value: 'skipped', label: 'Skipped them' }]} />
+          </div>
+        )}
+        {none && <div className="small muted">Nothing ticked: all of it counts as done, at the suggested weights.</div>}
         <div>
           <div className="label" style={{ marginBottom: 6 }}>Session effort · RPE</div>
           <Seg label="Session RPE, 1 to 10" tone={rpe != null && rpe >= 9 ? 'ember' : 'frost'} wrap value={rpe} onChange={setRpe} options={Array.from({ length: 10 }, (_, i) => ({ value: i + 1, label: i + 1 }))} />
@@ -314,8 +353,10 @@ function FeedbackSheet({ open, onClose, plan, view }: { open: boolean; onClose: 
         ))}
         <button
           className="btn primary block"
+          disabled={ask && !rest}
           onClick={async () => {
-            await finishSession(view.date, plan, view, rpe, lifts);
+            await finishSession(view.date, plan, view, rpe, lifts, !ask || rest === 'did');
+            if (byTicks(plan)) stopRest();
             onClose();
           }}
         >
@@ -372,10 +413,12 @@ function CardioMobility({ view, data }: { view: DayView; data: Data }) {
   );
 }
 
-/** A heavy session missed earlier this week, offered in place of today's for as long as it can be. */
-function MissedSession({ view }: { view: DayView }) {
+/** A heavy session missed earlier this week, offered in place of today's for as long as it can be, or next to it on a good day. */
+function MissedSession({ view, data }: { view: DayView; data: Data }) {
   const o = view.offer;
+  const pair = useCatchUp(view, data);
   if (!o) return null;
+  const both = pair?.second === o.missed ? pair : null;
   return (
     <Card tone="frost" toned>
       <div style={{ fontWeight: 700 }}>{o.missed} today?</div>
@@ -384,11 +427,16 @@ function MissedSession({ view }: { view: DayView }) {
       <button className="btn primary block" style={{ marginTop: 10 }} onClick={() => void applyAction({ kind: 'acceptSwap', offer: o }, view.date)}>
         Do {o.missed} today
       </button>
+      {both?.code && (
+        <button className="btn block" style={{ marginTop: 8 }} onClick={() => void chooseSecond(view.date, both, view)}>
+          Do both: {pairName(both.code, o.missed)}
+        </button>
+      )}
     </Card>
   );
 }
 
-function RestOfWeek({ view, data, onPick }: { view: DayView; data: Data; onPick?: () => void }) {
+function RestOfWeek({ view, data, onPick, onSecond }: { view: DayView; data: Data; onPick?: () => void; onSecond: (on: ISODate) => void }) {
   const days = useMemo(() => {
     const start = startOfWeek(view.date);
     const doneCodes = doneThisWeek(view.date, data, true);
@@ -400,9 +448,19 @@ function RestOfWeek({ view, data, onPick }: { view: DayView; data: Data; onPick?
       const planned = pos.status === 'active' ? scheduledCode(d, data) : null;
       // A day already trained shows what was done there; a past day not trained says where its session went.
       const code = done ? (rec?.sessionCode ?? planned) : planned;
-      const plan = code ? buildSession({ date: d, code, pos, mods: modsForType('Full'), data }) : null;
-      const movedTo = !done && d < view.date && code ? doneCodes.get(code) : undefined;
-      return { d, code, plan, done, movedTo, missed: !done && d < view.date && !!code && !movedTo };
+      const extra = pos.status !== 'active' ? null : done ? (rec?.sessionCode2 ?? scheduledExtra(d, data)) : scheduledExtra(d, data);
+      const plan = code ? serveSession({ date: d, code, extra, fit: rec?.fit, asOf: view.date, pos, mods: modsForType('Full'), data }) : null;
+      const did = codesDone(d, data);
+      const left = [code, extra].filter((c): c is SessionCode => !!c && !did.includes(c));
+      const lost = d < view.date ? left.filter((c) => !doneCodes.has(c)) : [];
+      return {
+        d, code, extra, plan,
+        done: done && !left.length,
+        movedTo: d < view.date && left.length && !lost.length ? doneCodes.get(left[0]) : undefined,
+        missed: !lost.length ? '' : did.length ? `${lost[0]} missed` : 'missed',
+        half: d === view.date && did.length && left.length ? `${did[0]} done` : '',
+        canAdd: d > view.date && i <= 5 && !!code && !rec?.travelMode,
+      };
     });
   }, [data, view.date]);
   // A missed session still on offer for today is not skipped yet.
@@ -411,17 +469,19 @@ function RestOfWeek({ view, data, onPick }: { view: DayView; data: Data; onPick?
     <section className="section">
       <SectionTitle right={onPick && <button className="link-btn" onClick={onPick}>Rearrange</button>}>This week</SectionTitle>
       <Card>
-        {days.map(({ d, code, plan, done, movedTo, missed }) => (
+        {days.map(({ d, code, extra, plan, done, movedTo, missed, half, canAdd }) => (
           <Fold
             key={d}
             title={
-              <div className="row">
+              <div className={cx('row', !!extra && 'wrap')}>
                 <span className="tiny muted" style={{ width: 30 }}>{weekdayShort(d)}</span>
                 {code ? <Chip tone={SESSION_TONE[code]} solid={d === view.date}>{code}</Chip> : <Chip plain>Rest · walk</Chip>}
-                {plan && <span className="tiny muted">{plan.kind}</span>}
+                {extra && <Chip tone={SESSION_TONE[extra]} solid={d === view.date}>{extra}</Chip>}
+                {plan && !extra && <span className="tiny muted">{plan.kind}</span>}
                 {done && <Check size={14} color="var(--moss)" aria-label="done" />}
                 {movedTo && <span className="tiny muted">done {weekdayShort(movedTo)}</span>}
-                {missed && <span className="tiny" style={{ color: 'var(--ember)' }}>missed</span>}
+                {missed && <span className="tiny" style={{ color: 'var(--ember)' }}>{missed}</span>}
+                {half && <span className="tiny muted">{half}</span>}
               </div>
             }
           >
@@ -433,6 +493,11 @@ function RestOfWeek({ view, data, onPick }: { view: DayView; data: Data; onPick?
               </ul>
             ) : (
               <div className="small muted" style={{ paddingBottom: 10 }}>Walk only.</div>
+            )}
+            {canAdd && (
+              <button className="link-btn row" style={{ gap: 4, marginBottom: 8 }} onClick={() => onSecond(d)}>
+                <Plus size={14} /> {extra ? 'Change the second session' : 'Add a second session'}
+              </button>
             )}
           </Fold>
         ))}

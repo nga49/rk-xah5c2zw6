@@ -30,6 +30,7 @@ Everything is derived from raw logs on each render, so state never drifts and ev
 - `progression`: accessory +step after 2 clean, hold after 1 hard, drop 5% after 2 hard; main lift hold after hard.
 - `readiness` (5.3, 5.3b): score with deductions, personal 28-day baselines after 14 days, bounded calibration, pain rules, bands.
 - `schedule` (5.3): missed heavy day, recovery on a heavy day, early reload, load management across the week.
+- `compose`, `need`, `circuit`, `options`, `record`, `named`: a day fitted to real life (see "Two sessions and short days").
 - `tasks` (5.6), `nutrition` (5.5), `insights` (5.7, priority order), `trophies` (5.9), `audit` (6.3), `context` (Ask Claude pack).
 
 ## Data model (IndexedDB, all records `{ id, updatedAt, deleted? }`)
@@ -37,7 +38,7 @@ Everything is derived from raw logs on each render, so state never drifts and ev
 | Table | Key | Content |
 |---|---|---|
 | `profile` | `me` | name, height, birth year, goal, injuries, rules, start date, units, PIN hash and salt, gym options, dumbbell step, calibration reset date |
-| `days` | date | check-in, readiness snapshot, override, tasks, steps, mobility, session sets, travel mode, feedback (RPE, main lift feel), notes |
+| `days` | date | check-in, readiness snapshot, override, tasks, steps, mobility, session sets, second session, time chosen, travel mode, feedback (RPE, main lift feel), notes |
 | `cardio` | uuid | date, type, minutes, avg HR, feel |
 | `maxes` | uuid | date, lift, kg, reps, e1RM, source `test` or `benchmark` |
 | `body` | uuid | date, weight, body fat and source, waist, photo ids |
@@ -46,7 +47,7 @@ Everything is derived from raw logs on each render, so state never drifts and ev
 | `reviews` | week start | three answers, stats snapshot, suggestion |
 | `seasonScores` | season:habit | score 1 to 10 |
 | `kcalAdjust` | uuid | block code, offset, date, reason |
-| `plan` | uuid | pauses, early reloads, schedule swaps, lift variation and +2.5 kg choices |
+| `plan` | uuid | pauses, early reloads, schedule swaps (with second sessions), lift variation and +2.5 kg choices |
 | `dismissed` | insight id | dismissed insight cards |
 | `photos` | uuid | small JPEG (in the backup only when small) |
 | `device` | key | never backed up: GitHub user, repo, token, last backup, pending flag |
@@ -81,6 +82,17 @@ Deletes are soft (`deleted: true`) so a restore or merge never brings a deleted 
 6. Log and Stats with charts and trophies.
 7. Storage, automatic GitHub backup and restore, export and import, PIN, tests 16 and 17.
 8. Ask Claude, polish, accessibility, iPhone viewport test, README.
+
+## Two sessions and short days
+
+- **Identity rule**: `serveSession` (`compose.ts`) returns `buildSession` untouched unless the day has a second session, a chosen length or named rows. New fields on `DayView`, `SessionPlan` and `PlannedExercise` are absent when unused, so the golden fingerprints prove that every other day is the same.
+- **Stored**: only choices and ticks. A second session is `extra` on the week's swap event; the length is `fit` on the day; a finished day stores its sets (`exact: true`, `sessionCode`, `sessionCode2`). The mix itself is computed again on each render.
+- **Selection** (`need.ts`, `compose.ts`): what the week still needs per muscle (target minus what the other days give, plus the second day), then the most value per estimated minute. It never depends on today's ticks, so the list holds still while training; ticked rows always stay in.
+- **Pairs**: only small exercises for different muscles that can share a spot. Heavy lifts are never paired. In a Strength block they also go in first.
+- **Circuit** (`circuit.ts`): stations are library exercises checked against the day's pain rules, injuries and kit. Rows are named in their key (`HIIT:<exercise>`), so the ticks alone bring them back; their weights are never logged.
+- **Counting**: a round is half a set (`counts`); a day with `exact` counts ticks only.
+- **Heuristics, not evidence**: minutes per exercise, the packing weights, about 90 minutes for a mix (up to 105 when that closes the week), half a set per round. They are named as such in the code.
+- **Module link**: these files read the exercise-to-muscle table and the set counter in `src/recovery` whether the module is on or off; they are listed by name in `tests/recovery-guards.test.ts`.
 
 ## Injury and recovery module (src/recovery, off by default)
 

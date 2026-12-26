@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import type { Data } from '../../engine/model';
 import { addDays } from '../../engine/dates';
+import { dayFinished } from '../../engine/schedule';
 import { computeDay } from '../../engine/today';
 import { unitsOf } from '../../engine/units';
 import type { ISODate } from '../../plan/types';
@@ -64,7 +65,7 @@ export function LogWizard({ data, date }: { data: Data; date: ISODate }) {
     const d: Data = { ...data, recovery: { ...data.recovery, injuries: [...data.recovery.injuries, { id: 'draft', updatedAt: 1, ...draft() }] } };
     // Show today if there is still a session to do, otherwise the next day.
     const today = computeDay(date, d, new Date(`${date}T08:00:00`));
-    const day = today.code && !data.days.get(date)?.sessionDone ? date : addDays(date, 1);
+    const day = today.code && !dayFinished(data.days.get(date), today.extra) ? date : addDays(date, 1);
     const view = day === date ? today : computeDay(day, d, new Date(`${day}T08:00:00`));
     return { day, view, ctx: constraintsOn(day, d) };
   }, [step, region, side, flags, data, date]); // eslint-disable-line react-hooks/exhaustive-deps

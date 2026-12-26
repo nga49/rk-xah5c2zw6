@@ -2,7 +2,7 @@ import { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
 import { Brain, ChartColumn, ClipboardList, Dumbbell, MessageCircle, Sun, X } from 'lucide-react';
 import { startAutoBackup, WARN_MS } from './sync/backup';
 import { syncReadiness } from './state/actions';
-import { closeAsk, go, openAsk, stopRest, toast, useAsk, useData, useDay, useDevice, useRest, useRoute, useToast, useToday } from './state/hooks';
+import { closeAsk, go, nextInterval, openAsk, stopRest, toast, useAsk, useData, useDay, useDevice, useRest, useRoute, useToast, useToday } from './state/hooks';
 import { cx, UnitToggle } from './ui/kit';
 import { saveProfile } from './db/store';
 import { Today } from './screens/Today';
@@ -154,7 +154,10 @@ function RestTimerBar() {
   const [, setTick] = useState(0);
   useEffect(() => {
     if (!rest) return;
-    const id = setInterval(() => setTick((x) => x + 1), 250);
+    const id = setInterval(() => {
+      nextInterval();
+      setTick((x) => x + 1);
+    }, 250);
     return () => clearInterval(id);
   }, [rest]);
   const left = rest ? Math.max(0, Math.ceil((rest.endsAt - Date.now()) / 1000)) : 0;
@@ -169,7 +172,7 @@ function RestTimerBar() {
     <div className={cx('timer', done && 'done')} role="timer" aria-live="polite">
       <div className="t">{done ? 'Go' : `${mm}:${ss}`}</div>
       <div className="grow small">
-        <div style={{ fontWeight: 700 }}>{done ? 'Rest over' : 'Rest'}</div>
+        <div style={{ fontWeight: 700 }}>{done ? rest.over ?? 'Rest over' : rest.title ?? 'Rest'}</div>
         <div className="muted tiny">{rest.label}</div>
       </div>
       <button className="icon-btn" aria-label="Stop the timer" onClick={stopRest}>

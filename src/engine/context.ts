@@ -35,8 +35,9 @@ export function contextPack(view: DayView, data: Data, question: string): string
     L.push('Session:');
     for (const e of session.exercises) {
       const load = e.load?.kg != null ? ` @ ${u.w(e.load.kg)}${e.load.added ? ' added' : ''}` : '';
-      L.push(`- ${e.name} ${doseOf(e)}${load}, RIR ${e.rir}${e.changes.length ? ` (${e.changes.join('; ')})` : ''}`);
+      L.push(`- ${e.pair ? `${e.pair.tag} ` : ''}${e.name} ${doseOf(e)}${load}, RIR ${e.rir}${e.changes.length ? ` (${e.changes.join('; ')})` : ''}`);
     }
+    if (session.minutes != null && session.skipped.length) L.push(`Left out today: ${session.skipped.map((k) => `${k.name} (${k.why})`).join('; ')}.`);
   } else if (session.notes.length) L.push(`Plan today: ${session.notes.join(', ')}.`);
   if (session.cardio.length) L.push(`Cardio: ${session.cardio.map((r) => r.label).join(', ')}.`);
 
@@ -44,7 +45,9 @@ export function contextPack(view: DayView, data: Data, question: string): string
   for (let i = 14; i >= 1; i--) {
     const d = addDays(view.date, -i);
     const r = data.days.get(d)?.readiness;
-    if (r) hist.push(`${d.slice(5)} ${r.score} ${r.type}${data.days.get(d)?.sessionDone ? '' : ' (not done)'}`);
+    const rec = data.days.get(d);
+    const how = !rec?.sessionDone ? ' (not done)' : rec.sessionCode2 ? ' (2 sessions)' : rec.fit?.min ? ` (${rec.fit.min} min${rec.fit.style === 'hiit' ? ' HIIT' : ''})` : '';
+    if (r) hist.push(`${d.slice(5)} ${r.score} ${r.type}${how}`);
   }
   L.push(`Last 14 days, readiness and session type: ${hist.length ? hist.join('; ') : 'no data'}.`);
   const sleeps = Array.from({ length: 7 }, (_, i) => data.days.get(addDays(view.date, -i))?.checkin?.sleepMin).filter((x): x is number => x != null);

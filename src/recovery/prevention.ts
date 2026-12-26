@@ -7,11 +7,12 @@ import { addDays, diffDays, startOfWeek } from '../engine/dates';
 import type { Data } from '../engine/model';
 import { live } from '../engine/model';
 import { getPosition } from '../engine/position';
-import { scheduledCode } from '../engine/schedule';
+import { namedRows } from '../engine/named';
+import { scheduledCode, scheduledExtra } from '../engine/schedule';
 import { buildSession, modsForType, type PlannedExercise } from '../engine/session';
 import type { Units } from '../engine/units';
 import type { Equipment } from '../plan/exercises';
-import type { ISODate } from '../plan/types';
+import type { ISODate, SessionCode } from '../plan/types';
 import { REGION_LABEL, type Injury, type RecordOf, type Region, type WarmupSet } from './model';
 import { eventsFor, injuryName } from './state';
 import { addSession, performedSets, type MuscleCount } from './volume';
@@ -54,7 +55,11 @@ export function rampCheck(w: RecordOf<'warmup'> | undefined, workKg: number, sta
 
 const sessionMemo = new WeakMap<Data, Map<ISODate, PlannedExercise[]>>();
 
-/** The rows served on a past day (rebuilt from the stored day type; never calls computeDay). */
+/**
+ * The rows a past day may have served, by key (rebuilt from the stored day type; never calls computeDay).
+ * On a day with two sessions, or with its own record, every session it may have held is rebuilt: the ticks say
+ * what was done, and they count wherever the week's plan moved afterwards.
+ */
 export function servedOn(date: ISODate, data: Data): PlannedExercise[] {
   let m = sessionMemo.get(data);
   if (!m) sessionMemo.set(data, (m = new Map()));
@@ -62,8 +67,16 @@ export function servedOn(date: ISODate, data: Data): PlannedExercise[] {
   if (hit) return hit;
   const pos = getPosition(date, data.plan);
   const day = data.days.get(date);
-  const code = pos.status === 'active' ? (day?.sessionCode ?? scheduledCode(date, data)) : null;
-  const rows = code ? buildSession({ date, code, pos, mods: modsForType(day?.travelMode ? 'Travel' : (day?.readiness?.type ?? 'Full')), data }).exercises : [];
+  const codes: SessionCode[] = [];
+  if (pos.status === 'active') {
+    const plan = scheduledCode(date, data);
+    const extra = scheduledExtra(date, data);
+    for (const c of [day?.sessionCode ?? plan, ...(day?.exact || extra ? [day?.sessionCode2, plan, extra] : [])]) if (c && !codes.includes(c)) codes.push(c);
+  }
+  const mods = modsForType(day?.travelMode ? 'Travel' : (day?.readiness?.type ?? 'Full'));
+  const all = [...codes.flatMap((code) => buildSession({ date, code, pos, mods, data, ...(codes.length > 1 ? { paired: true } : {}) }).exercises), ...namedRows(day?.session)];
+  // A hotel or recovery day gives the same rows whatever the session.
+  const rows = all.filter((e, i) => all.findIndex((x) => x.key === e.key) === i);
   m.set(date, rows);
   return rows;
 }
@@ -131,7 +144,8 @@ export function warmupLine(date: ISODate, data: Data): string | null {
   let ramped = 0;
   for (let d = mon; d <= date; d = addDays(d, 1)) {
     if (!data.days.get(d)?.sessionDone) continue;
-    const mains = servedOn(d, data).filter((e) => e.role === 'main' && (e.load?.kg ?? 0) >= WARMUP.minKg);
+    const day = data.days.get(d);
+    const mains = servedOn(d, data).filter((e) => e.role === 'main' && (e.load?.kg ?? 0) >= WARMUP.minKg && (!day?.exact || performedSets(day, e) > 0));
     if (!mains.length) continue;
     heavy += 1;
     if (mains.some((e) => (warmupFor(d, e.name, data)?.sets ?? []).filter((s) => s.done).length >= 2)) ramped += 1;
@@ -171,7 +185,7 @@ export function beforeInjury(i: Injury, data: Data): Before {
     for (let k = 0; k < n; k++) {
       const d = addDays(from, k);
       const day = data.days.get(d);
-      if (day?.sessionDone || day?.session) for (const e of servedOn(d, data)) s += performedSets(day, e);
+      if (day?.sessionDone || day?.session) for (const e of servedOn(d, data)) s += performedSets(day, e) * (e.counts ?? 1);
     }
     return s;
   };

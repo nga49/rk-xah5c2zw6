@@ -7,7 +7,7 @@ import type { DueTest } from './maxtests';
 import type { NutritionCheck } from './nutrition';
 import type { Position } from './position';
 import { isHeavy, sleepAverage3 } from './readiness';
-import { scheduledCode, type CardioBalance, type SwapOffer } from './schedule';
+import { beforeCardio, scheduledCode, type CardioBalance, type SwapOffer } from './schedule';
 import { nextVariation } from './session';
 import { habitDue } from './tasks';
 import { unitsOf } from './units';
@@ -76,7 +76,7 @@ export interface InsightContext {
   easyDays: number;
   nutrition: NutritionCheck;
   cardio: CardioBalance;
-  tomorrow?: { pos: Position; code: ReturnType<typeof scheduledCode>; tests: DueTest[] };
+  tomorrow?: { pos: Position; code: ReturnType<typeof scheduledCode>; extra?: ReturnType<typeof scheduledCode>; tests: DueTest[] };
 }
 
 export function buildInsights(ctx: InsightContext): Insight[] {
@@ -139,15 +139,15 @@ export function buildInsights(ctx: InsightContext): Insight[] {
     });
   }
   if (ctx.tomorrow && ctx.now.getHours() >= 18) {
-    const code = ctx.tomorrow.code;
+    const { code, extra } = ctx.tomorrow;
     const testTomorrow = ctx.tomorrow.tests.some((t) => !t.done && t.plannedOn === ctx.tomorrow?.pos.date);
     const avg = sleepAverage3(date, data);
     const poor = avg != null && avg < 420;
-    if (code && (isHeavy(code) || testTomorrow)) {
-      const what = testTomorrow ? 'Test day' : code === 'SPARTAN' ? 'Heavy squats' : code === 'BLADES' ? 'Heavy presses' : 'Heavy pulls';
+    if (code && (isHeavy(code) || testTomorrow || extra)) {
+      const what = testTomorrow ? 'Test day' : extra ? 'Two sessions' : code === 'SPARTAN' ? 'Heavy squats' : code === 'BLADES' ? 'Heavy presses' : 'Heavy pulls';
       out.push({
         id: `ahead:${date}`, priority: poor ? 69 : 35, tone: 'frost', icon: 'eye', area: 'session', dismissible: true,
-        title: poor ? `${what} tomorrow: aim for 7.5 h tonight` : `Tomorrow: ${code}`,
+        title: poor ? `${what} tomorrow: aim for 7.5 h tonight` : `Tomorrow: ${code}${extra ? ` + ${extra}` : ''}`,
         why: poor && avg != null ? [`3-night sleep average ${formatSleep(avg)}.`] : ['Look-ahead after 6 pm.'],
       });
     }
@@ -174,7 +174,7 @@ export function buildInsights(ctx: InsightContext): Insight[] {
   if (weekday(date) === 4 && ctx.cardio.missing >= 10) {
     out.push({
       id: `cardio:${weekStart}`, priority: 62, tone: 'frost', icon: 'run', area: 'session', dismissible: true,
-      title: `Cardio ${ctx.cardio.missing} min short this week`, body: 'Add it easy after VALHALLA on Saturday, or walk it on Sunday.',
+      title: `Cardio ${ctx.cardio.missing} min short this week`, body: `Add it easy${beforeCardio(date, data)} on Saturday, or walk it on Sunday.`,
       why: [`Planned ${ctx.cardio.planned} min, logged ${ctx.cardio.planned - ctx.cardio.missing} min. Never hard cardio.`],
     });
   }

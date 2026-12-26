@@ -57,6 +57,16 @@ export interface ReadinessSnapshot {
   overridden: boolean;
 }
 
+/** How a day's training was fitted to the day. Absent: the plan as written (two sessions: the standard mix). */
+export interface Fit {
+  /** Minutes available. Null: no limit (two sessions in full). */
+  min: number | null;
+  /** 'hiit': a circuit on the same muscles instead of the lifts. */
+  style: 'lifts' | 'hiit';
+  /** Sets already done when the time was chosen, per exercise key: they take none of it. */
+  had?: Record<string, number>;
+}
+
 export interface DayRecord extends Rec {
   /** The local date. */
   id: ISODate;
@@ -72,6 +82,14 @@ export interface DayRecord extends Rec {
   sessionDone?: boolean;
   /** Session code actually served (after swaps), stored when the session is finished. */
   sessionCode?: SessionCode | null;
+  /** Second session trained the same day, stored when it is finished. */
+  sessionCode2?: SessionCode | null;
+  /** Short on time, or two sessions at a chosen length. */
+  fit?: Fit | null;
+  /** The set ticks are the whole record: a row without ticks was not done (days with two sessions or a fitted one). */
+  exact?: boolean;
+  /** The day as it was before a second session was added to it afterwards, to take that back exactly. */
+  before?: Pick<DayRecord, 'session' | 'exact' | 'fit'> | null;
   travelMode?: boolean;
   feedback?: { rpe?: number; lifts?: Partial<Record<LiftKey, Feel>> };
   code?: boolean[];
@@ -160,7 +178,8 @@ export interface KcalAdjust extends Rec {
 export type PlanEvent =
   | (Rec & { kind: 'pause'; date: ISODate; days: number })
   | (Rec & { kind: 'reload'; date: ISODate; until: ISODate })
-  | (Rec & { kind: 'swap'; date: ISODate; weekStart: ISODate; map: Record<ISODate, SessionCode | null>; reason: string })
+  // `extra`: a second session on a day, back to back with the one in `map`.
+  | (Rec & { kind: 'swap'; date: ISODate; weekStart: ISODate; map: Record<ISODate, SessionCode | null>; extra?: Record<ISODate, SessionCode>; reason: string })
   | (Rec & { kind: 'variant'; date: ISODate; slot: 'press' | 'bench' | 'pull' | 'squat'; lift: LiftKey; fromBlock: string })
   | (Rec & { kind: 'liftOffset'; date: ISODate; lift: LiftKey; kg: number; fromBlock: string });
 

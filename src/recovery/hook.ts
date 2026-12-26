@@ -3,8 +3,8 @@
 // never the unprotected original.
 import { LOWER_BODY_SESSIONS } from '../plan';
 import { buildSessionCore, modsForType, type BuildInput, type SessionPlan } from '../engine/session';
-import { filterSession, finish, preBuild, stopPlan, TRAVEL_KIT } from './adapt';
-import { constraintsOn, type Ctx } from './constraints';
+import { filterSession, finish, kitOk, preBuild, stopPlan, TRAVEL_KIT } from './adapt';
+import { constraintsOn, judge, type Ctx } from './constraints';
 import { applyFills, weekPlan } from './fill';
 import { remainingWeeks } from './phases';
 import { preventionLines } from './prevention';
@@ -14,6 +14,7 @@ import { goalLiftsOf } from './lifts';
 import './wellness';
 import './mind';
 import { smartTravelPlan, travelLine, tripOn } from './travel';
+import { tagsFor } from './tags';
 
 export type Core = (input: BuildInput) => SessionPlan;
 
@@ -39,8 +40,31 @@ function adapt(input: BuildInput, core: Core, ctx: Ctx): SessionPlan {
   const kit = ctx.kit ?? (pre.mods.travel ? TRAVEL_KIT : null);
   const f = filterSession(plan, pre, ctx, kit);
   const week = weekPlan(input.date, input.data, core);
-  const filled = applyFills(f.plan, pre, ctx, week);
+  // Two sessions the same day are enough: no extra goal sets on top.
+  const filled = input.paired ? { plan: f.plan, added: 0 } : applyFills(f.plan, pre, ctx, week);
   return finish(filled.plan, ctx, f, filled.added);
+}
+
+/**
+ * Whether fast interval work with an exercise is fine on a date: today's kit has it, and it touches no area
+ * that is still recovering, in any phase, and no standing limit.
+ */
+export function intervalOk(name: string, input: Pick<BuildInput, 'date' | 'data' | 'mods'>): boolean {
+  const ctx = constraintsOn(input.date, input.data);
+  const kit = ctx?.kit ?? (input.mods.travel ? TRAVEL_KIT : null);
+  if (kit && !kitOk(tagsFor(name), kit, input.data, name)) return false;
+  if (!ctx) return true;
+  const v = judge(name, ctx, { added: true });
+  return v.ok && !v.rir && !v.ramp && !v.otherSide;
+}
+
+/** Hard intervals wait: a recovery block, an easier day after travel, or a paused area is on. */
+export function intervalsWait(input: Pick<BuildInput, 'date' | 'data'>): string | null {
+  const ctx = constraintsOn(input.date, input.data);
+  if (ctx?.stop) return 'Training is paused until you are seen.';
+  if (ctx?.block) return 'A recovery block is on: no hard intervals.';
+  if (ctx?.ease) return `Easier day: ${ctx.ease}.`;
+  return null;
 }
 
 const COARSE_NOTE = 'Injury rules could not run fully. Do not load the injured area. Open Recover.';

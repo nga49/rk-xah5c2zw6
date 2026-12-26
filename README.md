@@ -9,6 +9,12 @@ A private training and mindset companion for one person: a four-year plan (36 bl
 - No analytics, no trackers. The page may only talk to the GitHub API (Content-Security-Policy). `noindex`, and `robots.txt` disallows everything.
 - The build fails if the output contains known personal markers (`npm run scan`).
 
+## Days that do not go to plan
+
+- **Missed a session, energy to spare**: Train → Second session. Two sessions become one of about 90 minutes: big lifts first, small exercises in pairs, nothing done twice. It can also be set for a day ahead, in This week.
+- **20, 30 or 45 minutes only**: Train → Short on time. It shows the exercises to put first for this week, or (up to 30 minutes) an interval circuit on the same muscles.
+- Both count in the week, the goal, the review and the backup. The plan, its dates and its loads do not change, and every other day is served exactly as written.
+
 ## Injury and recovery module (optional)
 
 Off by default: Settings → Injury and recovery. Off gives the original plan exactly (tested against a fingerprint of the original engine). On, it adds:
@@ -80,12 +86,12 @@ Optional local injury scenario for the recovery module: `tests/injury.local.json
 | Path | What |
 |---|---|
 | `src/plan` | The plan: blocks, templates, seasons, rotations, content (brief section 6) |
-| `src/engine` | Deterministic rules: position, loads, readiness, session types, scheduling, tasks, nutrition, insights, trophies, Ask Claude pack |
+| `src/engine` | Deterministic rules: position, loads, readiness, session types, scheduling, two sessions and short days, tasks, nutrition, insights, trophies, Ask Claude pack |
 | `src/db`, `src/sync` | IndexedDB (Dexie), merge, GitHub backup and restore |
 | `src/recovery` | The optional injury and recovery module: one seam into the session builder, a day adapter, its own tables and screens |
 | `src/screens`, `src/ui` | Today, Train, Mind, Log, Stats, Settings, setup, PIN, Ask Claude |
 | `tests` | Acceptance tests 1 to 17 and the 5.3b unit tests |
-| `e2e` | Browser tests: setup, check-in, logging, Ask Claude, offline, phone width |
+| `e2e` | Browser tests: setup, check-in, logging, two sessions, short days, Ask Claude, offline, phone width |
 | `PLAN.md`, `CHANGELOG.md` | Architecture, data model, choices; what changed per milestone |
 
 Not medical advice.

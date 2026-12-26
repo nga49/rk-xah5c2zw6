@@ -81,17 +81,37 @@ export function toast(text: string): void {
 }
 export const useToast = () => useSyncExternalStore(toastStore.subscribe, toastStore.get);
 
+export interface Interval {
+  seconds: number;
+  title: string;
+  label: string;
+}
 export interface RestTimer {
   endsAt: number;
   total: number;
   label: string;
+  /** What this stretch is and what it says once over, when it is not a plain rest. */
+  title?: string;
+  over?: string;
+  /** Interval circuits: the stretches after this one. */
+  then?: Interval[];
 }
 const timerStore = store<RestTimer | null>(null);
-export function startRest(seconds: number, label: string): void {
+export function startRest(seconds: number, label: string, words: { title?: string; over?: string } = {}): void {
   if (seconds <= 0) return;
-  timerStore.set({ endsAt: Date.now() + seconds * 1000, total: seconds, label });
+  timerStore.set({ endsAt: Date.now() + seconds * 1000, total: seconds, label, ...words });
+}
+/** Runs intervals one after the other, from `from` on: 40 s of work, 20 s to the next station. */
+export function startIntervals([first, ...then]: Interval[], from = Date.now()): void {
+  if (first) timerStore.set({ endsAt: from + first.seconds * 1000, total: first.seconds, label: first.label, title: first.title, over: 'Round over', then });
+}
+/** Moves to the interval running now. Counts from when each one ended, so a locked phone does not stretch the round. */
+export function nextInterval(now = Date.now()): void {
+  for (let t = timerStore.get(); t?.then?.length && t.endsAt <= now; t = timerStore.get()) startIntervals(t.then, t.endsAt);
 }
 export const stopRest = () => timerStore.set(null);
+/** The stretch running now, outside a component. */
+export const timerNow = () => timerStore.get();
 export const useRest = () => useSyncExternalStore(timerStore.subscribe, timerStore.get);
 
 const askStore = store<{ open: boolean; prompt?: string }>({ open: false });

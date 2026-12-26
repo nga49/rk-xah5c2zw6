@@ -6,15 +6,18 @@ import { addDays, diffDays, formatLong, formatShort, formatSleep, weekdayShort }
 import { fmtInt } from '../engine/formulas';
 import type { CardioType, Data } from '../engine/model';
 import { CARDIO_TYPES, live } from '../engine/model';
+import { byTicks } from '../engine/record';
 import { sessionTone } from '../engine/readiness';
+import { notDone } from '../engine/schedule';
 import { completion, type Task } from '../engine/tasks';
 import { computeDay, type DayView } from '../engine/today';
 import { unitsOf } from '../engine/units';
-import { DAILY_CODE, PHASE_LABEL, PHASE_TONE, SEASONS, TPL_LABEL, TPL_TONE } from '../plan';
+import { DAILY_CODE, PHASE_LABEL, PHASE_TONE, PLAN_START, SEASONS, TPL_LABEL, TPL_TONE } from '../plan';
 import type { ISODate, SessionCode } from '../plan/types';
-import { dismiss, logBodyToday, logCardio, markSessionDone, reopenSession, setMobility, setSteps, syncReadiness, toggleCode, toggleTask } from '../state/actions';
+import { addPastSecond, dismiss, logBodyToday, logCardio, markFittedDone, markSessionDone, removePastSecond, reopenSession, setMobility, setSteps, syncReadiness, toggleCode, toggleTask } from '../state/actions';
 import { go } from '../state/hooks';
 import { Card, Chip, Fold, NumInput, Ring, Runes, SectionTitle, Tick, cx } from '../ui/kit';
+import { CatchUpCard } from './flex';
 import { CheckinCard, CheckinForm, InsightCard } from './parts';
 import { RecoveryTodaySlot } from '../recovery/ui/slots';
 
@@ -55,6 +58,7 @@ export function Today({ data, view, route, backupOld }: ScreenProps & { backupOl
         <InsightCard key={i.id} insight={i} date={view.date} />
       ))}
 
+      <CatchUpCard view={view} data={data} />
       <StepsMissing data={data} date={view.date} />
 
       <section className="section" aria-label="Training tasks">
@@ -319,7 +323,10 @@ function PastDay({ data, date, today }: { data: Data; date: ISODate; today: ISOD
   const saved = data.days.get(date)?.readiness;
   const ago = diffDays(today, date);
   const next = addDays(date, 1);
-  useLayoutEffect(() => window.scrollTo(0, 0), []);
+  useLayoutEffect(() => {
+    // In braces: newer browsers return a promise here, and React would call it as the clean-up.
+    window.scrollTo(0, 0);
+  }, []);
   // A check-in added afterwards also gets its readiness snapshot (the colour in the strip); one already saved is kept.
   useEffect(() => {
     if (v.decision.readiness && !saved) void syncReadiness(v);
@@ -347,7 +354,7 @@ function PastDay({ data, date, today }: { data: Data; date: ISODate; today: ISOD
         <SectionTitle right={<span className="small muted">{done(training)}</span>}>Training</SectionTitle>
         <Card>
           <div className="tasks">
-            {training.map((t) => (t.id === 'session' ? <PastSession key={t.id} task={t} date={date} code={v.session.code} /> : <TaskRow key={t.id} task={t} date={date} data={data} />))}
+            {training.map((t) => (t.id === 'session' ? <PastSession key={t.id} task={t} view={v} data={data} today={today} /> : <TaskRow key={t.id} task={t} date={date} data={data} />))}
           </div>
         </Card>
       </section>
@@ -394,18 +401,61 @@ function PastCheckin({ view }: { view: DayView }) {
   );
 }
 
-/** The session row of a past day: a tick marks it done, nothing else is filled in. */
-function PastSession({ task, date, code }: { task: Task; date: ISODate; code: SessionCode | null }) {
-  const onTick = (on: boolean) => {
-    if (!code) void toggleTask(date, 'session', on);
-    else void (on ? markSessionDone(date, code) : reopenSession(date));
+/** The session row of a past day: a tick marks it done, nothing else is filled in. A second session that day can be added. */
+function PastSession({ task, view, data, today }: { task: Task; view: DayView; data: Data; today: ISODate }) {
+  const { date, session } = view;
+  const { code } = session;
+  const day = data.days.get(date);
+  /** The question under the row: which second session, or which of the two planned. */
+  const [asking, setAsking] = useState(false);
+  // Two sessions, or a short one: written down set by set.
+  const own = byTicks(session);
+  const both = [code, session.code2].filter((c): c is SessionCode => !!c);
+  const did = day?.sessionDone ? both.filter((c) => c === day.sessionCode || c === day.sessionCode2) : [];
+  const save = (codes: SessionCode[]) => void markFittedDone(date, session, codes).then(() => setAsking(false));
+  const onTick = async (on: boolean) => {
+    if (!code) await toggleTask(date, 'session', on);
+    else if (on && both.length > 1) setAsking(true);
+    else if (on) await (own ? markFittedDone(date, session, both) : markSessionDone(date, code));
+    else {
+      if (day?.before) await removePastSecond(date, today);
+      await reopenSession(date);
+    }
   };
+  const others = day?.sessionDone && !view.extra && !session.mods.travel && !session.mods.recovery ? notDone(date, data, PLAN_START) : [];
+  const on = task.done || did.length > 0;
+  const missing = did.length ? both.filter((c) => !did.includes(c)) : [];
+  const sub = !code ? task.sub
+    : missing.length ? `Only ${did[0]} done`
+      : on ? (day?.sessionCode2 ? 'Both done' : 'Done')
+        : own && both.length === 1 ? 'Trained that day? Tick it. If you ticked some sets, only those count.'
+          : 'Trained that day? Tick it. Weights are not added.';
   return (
-    <div className={cx('task', task.done && 'done', `t-${task.tone}`)}>
-      <Tick on={task.done} tone={task.tone} label={task.label} onChange={onTick} />
+    <div className={cx('task', on && 'done', `t-${task.tone}`)}>
+      <Tick on={on} tone={task.tone} label={task.label} onChange={(v) => void onTick(v)} />
       <div className="body">
         <div className="title">{task.label}</div>
-        <div className="sub">{code ? (task.done ? 'Done' : 'Trained that day? Tick it. Weights are not added.') : task.sub}</div>
+        <div className="sub">{sub}</div>
+        {asking && both.length > 1 && !did.length && (
+          <div className="row wrap" style={{ gap: 6, marginTop: 6 }}>
+            <button className="btn small" onClick={() => save(both)}>Both</button>
+            {both.map((c) => <button key={c} className="btn small" onClick={() => save([c])}>Only {c}</button>)}
+          </div>
+        )}
+        {missing.map((c) => <button key={c} className="link-btn" onClick={() => save(both)}>Did {c} too?</button>)}
+        {day?.before && day.sessionCode2 && (
+          <button className="link-btn" onClick={() => void removePastSecond(date, today)}>Remove {day.sessionCode2}</button>
+        )}
+        {others.length > 0 && !asking && (
+          <button className="link-btn" onClick={() => setAsking(true)}>Did a second session too?</button>
+        )}
+        {others.length > 0 && asking && (
+          <div className="row wrap" style={{ gap: 6, marginTop: 6 }}>
+            {others.map((c) => (
+              <button key={c} className="btn small" onClick={() => void addPastSecond(date, c, view, today).then(() => setAsking(false))}>{c}</button>
+            ))}
+          </div>
+        )}
       </div>
     </div>
   );

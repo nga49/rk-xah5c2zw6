@@ -7,8 +7,8 @@ import { weeklyAverage } from '../engine/formulas';
 import type { Data } from '../engine/model';
 import { live } from '../engine/model';
 import { getPosition, pausesOf, planDateOf, realDateOf } from '../engine/position';
-import { doneThisWeek, scheduledCode } from '../engine/schedule';
-import { buildSessionCore } from '../engine/session';
+import { codesDone, dayFinished, doneThisWeek, isCatchUp, scheduledExtra, sessionsOn, toDoOn } from '../engine/schedule';
+import { buildSessionCore, type PlannedExercise } from '../engine/session';
 import { targetWeight } from '../engine/stats';
 import { computeDay } from '../engine/today';
 import { unitsOf } from '../engine/units';
@@ -84,19 +84,18 @@ export function weekVolume(date: ISODate, data: Data, sig: GoalSignals = goalSig
   const original = originalCounts(date, data, buildSessionCore);
   const done: MuscleCount = {};
   const projected: MuscleCount = {};
+  const now = new Date(`${date}T08:00:00`);
   for (let i = 0; i < 7; i++) {
     const d = addDays(monday, i);
     const pos = getPosition(d, data.plan);
-    if (pos.status !== 'active' || !scheduledCode(d, data)) continue;
+    if (pos.status !== 'active' || !sessionsOn(d, data).code) continue;
     const day = data.days.get(d);
-    const session = computeDay(d, data, new Date(`${d}T08:00:00`)).session;
-    const past = d < date || (d === date && !!day?.sessionDone);
-    if (past) {
-      addSession(done, session.exercises, (e) => performedSets(day, e));
-      addSession(projected, session.exercises, (e) => performedSets(day, e));
-    } else {
-      addSession(projected, session.exercises);
-    }
+    const session = computeDay(d, data, now).session;
+    const performed = (e: PlannedExercise) => performedSets(day, e);
+    const past = d < date || (d === date && dayFinished(day, session.code2));
+    if (past || (d === date && day?.sessionDone)) addSession(done, session.exercises, performed);
+    // With the second session still to do, the first one's record and the rest of today are both in the list.
+    addSession(projected, session.exercises, past ? performed : undefined);
   }
   return GOAL_MUSCLES.map((m) => {
     const o = original[m] ?? { sets: 0, days: 0 };
@@ -152,9 +151,13 @@ function volumePart(vol: MuscleWeek[], sig: GoalSignals): Part {
 }
 
 /** This week's volume verdict as the schedule stands: does every goal muscle still get its sets and days? */
-export function weekGoalCheck(date: ISODate, data: Data): Part {
+export const weekGoalCheck = (date: ISODate, data: Data): Part => weekOutlook(date, data).goal;
+
+/** The same verdict, with every muscle that ends the week short of its sets or days: the legs too, which the goal itself does not judge. */
+export function weekOutlook(date: ISODate, data: Data): { goal: Part; short: MuscleWeek[] } {
   const sig = goalSignals(date, data);
-  return volumePart(weekVolume(date, data, sig), sig);
+  const vol = weekVolume(date, data, sig);
+  return { goal: volumePart(vol, sig), short: sig.suspended ? [] : vol.filter((v) => v.status === 'short') };
 }
 
 function weightPart(date: ISODate, data: Data, goal: GoalDef): Part & { gap?: number } {
@@ -210,14 +213,13 @@ function consistencyPart(date: ISODate, data: Data): Part {
   let done = 0;
   for (let i = 1; i <= 14; i++) {
     const d = addDays(date, -i);
-    const pos = getPosition(d, data.plan);
-    const code = scheduledCode(d, data);
-    if (pos.status !== 'active' || !code) continue;
-    const sessionDone = !!data.days.get(d)?.sessionDone;
-    // A session done on another day of its week counts there, not as a miss here.
-    if (!sessionDone && doneThisWeek(addDays(startOfWeek(d), 6), data, true).has(code)) continue;
-    planned += 1;
-    if (sessionDone) done += 1;
+    if (getPosition(d, data.plan).status !== 'active' || !sessionsOn(d, data).code) continue;
+    const did = codesDone(d, data).length;
+    // A session done on another day of its week counts there, not as a miss here; one to catch up is missed once.
+    const week = doneThisWeek(addDays(startOfWeek(d), 6), data, true);
+    const again = isCatchUp(d, data) ? scheduledExtra(d, data) : null;
+    planned += did + toDoOn(d, data).filter((c) => !week.has(c) && c !== again).length;
+    done += did;
   }
   if (planned < 3) return { status: 'not-judged', reason: 'Too early to judge consistency.' };
   const r = done / planned;

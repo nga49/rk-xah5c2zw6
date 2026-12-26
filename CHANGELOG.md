@@ -1,5 +1,34 @@
 # Changelog
 
+## Two sessions in one day, and short days
+
+Both are choices for one day. A day where neither is used is exactly the plan as before: the golden fingerprints did not change.
+
+**Two sessions, mixed into one**
+
+- Train has "Second session", and every day ahead in This week has "Add a second session". It lists the sessions still to do this week, best partner first, with the minutes, the days that follow, what no longer fits, any warning (legs two days running, two heavy sessions, a seventh lifting day) and, with the recovery module on, what it does for the week's goal.
+- When a session of the week is lost and today is a Full day with good energy, a card offers today's session and the lost one together. It can be dismissed.
+- The two become one list: big lifts first, small exercises for different muscles in pairs that share a rest, an exercise in both sessions done once. The standard mix is about 90 minutes, a little longer only when that closes the week, and keeps what the week still needs first; "All" gives both in full.
+- Both count: This week, Goal Guardian (sets, days, consistency), the weekly review, trophies, readiness (hard leg days) and the Ask Claude pack. A second session trained on a past day can be added from Today, and taken back off.
+
+**Short on time**
+
+- "Short on time" asks for 20, 30 or 45 minutes (45, 60 or 75 for two sessions) and shows what to do first: a test or physio rows, the heavy lifts in a Strength block, then what the week still needs most per minute.
+- Up to 30 minutes it also shows an interval circuit on the same muscles with light weights, with a clock for each round. A round counts as half a set in the weekly numbers (a cautious heuristic). No circuit on Light or Recovery days, during a recovery block, or when too few stations suit an injury or the day's pain answers.
+- Each version shows what it leaves out and, with the recovery module on, what it does for the week's goal. "Full session" goes back at any time; sets already ticked always stay.
+
+**Data**
+
+- New optional fields only (`sessionCode2`, `fit`, `exact` and `before` on a day, `extra` on a week swap). No table or version change, nothing old is rewritten, and backups carry them as they are.
+- On a day with two sessions or a short one, sets are saved one by one: Finish asks whether the exercises left unticked were done. Other days finish as before.
+- The effort of such a day does not move the readiness thresholds, since it says little about a usual session.
+- Goal Guardian now always measures a week against the plan's own six sessions. Before, dropping a session while rearranging the week also lowered the target.
+
+**Fixes**
+
+- Leaving a past day could show "Something went wrong" in browsers where scrolling returns a promise.
+- In a week with a second session, the Friday and Saturday cardio lines name the session that is really on Saturday.
+
 ## Pick today's session; a slid week stays right
 
 - A session done on another day of the week counts as done: it is never offered again as missed. The offer now suggests the session really missed.

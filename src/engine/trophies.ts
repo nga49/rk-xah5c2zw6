@@ -3,7 +3,7 @@ import type { ISODate, LiftKey } from '../plan/types';
 import { addDays, diffDays } from './dates';
 import { weeklyAverage } from './formulas';
 import { habitRate } from './insights';
-import type { Data } from './model';
+import type { Data, DayRecord } from './model';
 import { live } from './model';
 import { pausesOf, realDateOf } from './position';
 import { standardValues } from './stats';
@@ -32,6 +32,9 @@ function streakDates(data: Data): Map<number, ISODate> {
   return reached;
 }
 
+/** Sessions done on a day: two when they were done back to back. */
+const sessionsDone = (d: DayRecord | undefined) => (d?.sessionDone ? (d.sessionCode2 ? 2 : 1) : 0);
+
 export function trophies(today: ISODate, data: Data): Trophy[] {
   const out: Trophy[] = [];
   const u = unitsOf(data.profile);
@@ -41,13 +44,13 @@ export function trophies(today: ISODate, data: Data): Trophy[] {
   const names: Record<number, string> = { 7: 'Unbroken Week', 30: 'Unbroken Chain', 100: 'Hundred Dawns', 365: 'Year of Iron' };
   for (const m of [7, 30, 100, 365]) out.push({ id: `streak${m}`, name: names[m], what: `${m}-day check-in streak`, on: streaks.get(m) ?? null, tone: 'frost' });
 
-  // First full week: 7 check-ins and all 6 sessions done, Monday to Sunday.
+  // First full week: 7 check-ins and 6 sessions done, Monday to Sunday.
   let fullWeek: ISODate | null = null;
   for (const d of checkins) {
     const isMonday = new Date(`${d}T12:00:00Z`).getUTCDay() === 1;
     if (!isMonday) continue;
     const week = Array.from({ length: 7 }, (_, i) => data.days.get(addDays(d, i)));
-    if (week.every((x) => x?.checkin) && week.slice(0, 6).every((x) => x?.sessionDone)) {
+    if (week.every((x) => x?.checkin) && week.reduce((n, x) => n + sessionsDone(x), 0) >= 6) {
       fullWeek = addDays(d, 6);
       break;
     }
@@ -60,7 +63,7 @@ export function trophies(today: ISODate, data: Data): Trophy[] {
     const end = realDateOf(b.end, pauses);
     if (end > today) break;
     let done = 0;
-    for (let d = start; d <= end; d = addDays(d, 1)) if (data.days.get(d)?.sessionDone) done += 1;
+    for (let d = start; d <= end; d = addDays(d, 1)) done += sessionsDone(data.days.get(d));
     if (done >= 0.8 * b.weeks * 6) out.push({ id: `block:${b.code}`, name: `Block Forged · ${b.code}`, what: `${b.name}: 80%+ of sessions`, on: end, tone: 'ember' });
   }
   for (const [i, s] of SEASONS.entries()) {

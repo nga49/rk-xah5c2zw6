@@ -3,8 +3,8 @@
 import { addDays, startOfWeek } from '../engine/dates';
 import type { Data, DayRecord } from '../engine/model';
 import { getPosition } from '../engine/position';
-import { scheduledCode } from '../engine/schedule';
 import { modsForType, type BuildInput, type PlannedExercise, type SessionPlan } from '../engine/session';
+import { WEEKDAY_SESSIONS } from '../plan';
 import type { ISODate } from '../plan/types';
 import { tagsFor } from './tags';
 
@@ -48,7 +48,7 @@ export function addSession(into: MuscleCount, exercises: PlannedExercise[], sets
   const seen = new Set<GoalMuscle>();
   for (const e of exercises) {
     if (e.role === 'test') continue;
-    const n = setsOf(e);
+    const n = Math.floor(setsOf(e) * (e.counts ?? 1));
     if (n <= 0) continue;
     for (const m of musclesOf(e)) {
       const c = (into[m] ??= { sets: 0, days: 0 });
@@ -61,17 +61,26 @@ export function addSession(into: MuscleCount, exercises: PlannedExercise[], sets
   }
 }
 
-/** Sets actually done on a past day: ticks, or the served sets when the session was finished without ticking. */
+/**
+ * Sets actually done on a past day: ticks, or the served sets when the session was finished without ticking.
+ * On an `exact` day (two sessions, or one fitted to the time) the ticks are the whole record.
+ */
 export function performedSets(day: DayRecord | undefined, e: PlannedExercise): number {
   if (!day) return 0;
   const ticked = day.session?.[e.key];
   if (ticked != null) return Math.min(ticked, e.sets);
-  return day.sessionDone ? e.sets : 0;
+  return day.sessionDone && !day.exact ? e.sets : 0;
 }
 
 export type Core = (input: BuildInput) => SessionPlan;
 
-/** The plan as written for each day of a week: the original builder at Full, travel days as travel. */
+/** A day's sessions as one list of rows, for counting. */
+export const joined = (plans: SessionPlan[]): SessionPlan => (plans.length === 1 ? plans[0] : { ...plans[0], exercises: plans.flatMap((p) => p.exercises) });
+
+/**
+ * The plan as written for each day of a week: the original builder at Full, travel days as travel. Always the
+ * plan's own six sessions: one dropped or moved while rearranging the week does not lower the bar.
+ */
 export function originalWeek(weekStart: ISODate, data: Data, core: Core): { date: ISODate; session: SessionPlan | null }[] {
   const out: { date: ISODate; session: SessionPlan | null }[] = [];
   for (let i = 0; i < 7; i++) {
@@ -81,7 +90,7 @@ export function originalWeek(weekStart: ISODate, data: Data, core: Core): { date
       out.push({ date, session: null });
       continue;
     }
-    const code = scheduledCode(date, data);
+    const code = WEEKDAY_SESSIONS[i];
     if (!code) {
       out.push({ date, session: null });
       continue;

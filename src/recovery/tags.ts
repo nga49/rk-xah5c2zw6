@@ -96,6 +96,7 @@ export const EXERCISE_TAGS: Record<string, ExerciseTags> = {
   'Belt Squat': squat({ spinalLoad: 'low', moves: ['squat', 'knee-extension', 'hip-extension'], regions: ['quad', 'glute', 'knee', 'hip', 'adductor'], regions2: ['hamstring', 'calf', 'ankle-foot', 'groin'], kit: ['machines'], regressions: ['Leg Press'] }),
   'Hack Squat': squat({ spinalLoad: 'moderate', regions2: ['hamstring', 'calf', 'ankle-foot', 'groin', 'upper-back', 'shoulder'], kit: ['machines'], regressions: ['Leg Press'] }),
   'Leg Press': squat({ spinalLoad: 'low', moves: ['squat', 'knee-extension', 'hip-extension'], regions: ['quad', 'glute', 'knee', 'hip', 'adductor'], regions2: ['hamstring', 'calf', 'ankle-foot', 'groin', 'lower-back'], kit: ['machines'] }),
+  'Goblet Squat': squat({ spinalLoad: 'low', moves: ['squat', 'knee-extension', 'hip-extension'], regions: ['quad', 'glute', 'knee', 'hip', 'adductor'], regions2: ['hamstring', 'calf', 'ankle-foot', 'groin', 'lower-back', 'upper-back', 'shoulder', 'elbow', 'wrist-hand', 'abdomen'], kit: ['dumbbells'], alternatives: ['Leg Press'] }),
   'Dumbbell Bulgarian Split Squat': splitSquat(['dumbbells', 'bench']),
   'Rear-foot-elevated Split Squat': splitSquat(['bodyweight']),
   'Sled Push': t(['Quads'], ['Glutes', 'Calves', 'Hamstrings'], ['quad', 'glute', 'calf', 'knee', 'hip', 'ankle-foot'], ['hamstring', 'adductor', 'groin', 'shoulder', 'elbow', 'wrist-hand', 'lower-back'], ['loaded-walking', 'knee-extension', 'hip-extension'], { impact: 'low', kneeFlexion: 'mid', kit: ['sled'] }),
@@ -113,6 +114,7 @@ export const EXERCISE_TAGS: Record<string, ExerciseTags> = {
   'Assisted Nordic Curl': legCurl(['bodyweight'], { regions2: ['calf', 'glute', 'quad'], regressions: ['Seated Leg Curl', 'Lying Leg Curl'] }),
   'Weighted Standing Calf Raise': t(['Calves'], [], ['calf', 'ankle-foot'], ['knee', 'quad', 'lower-back', 'shoulder'], ['calf-raise', 'spinal-load'], { spinalLoad: 'moderate', kit: ['machines'], alternatives: ['Weighted Seated Calf Raise'] }),
   'Weighted Seated Calf Raise': t(['Calves'], [], ['calf', 'ankle-foot'], ['knee', 'quad'], ['calf-raise'], { kneeFlexion: 'mid', kit: ['machines'] }),
+  'Single-leg Calf Raise': t(['Calves'], [], ['calf', 'ankle-foot'], ['knee', 'quad'], ['calf-raise'], { unilateral: true }),
 
   // ---------------------------------------------------------------- press slot and shoulders
   'Barbell Overhead Press': t(['Front delts'], ['Side delts', 'Triceps', 'Traps', 'Core'], ['shoulder', 'elbow', 'upper-arm'], ['upper-back', 'lower-back', 'wrist-hand', 'neck', 'abdomen', ...BRACE], ['vertical-press', 'overhead', 'elbow-extension', 'spinal-load'], { spinalLoad: 'moderate', kit: ['barbell', 'rack'], regressions: ['Seated Barbell Press', 'Seated Dumbbell Shoulder Press'] }),

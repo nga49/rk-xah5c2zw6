@@ -153,7 +153,7 @@ export function calibrationFor(date: ISODate, data: Data): Calibration {
     let worse = 0;
     for (let i = 0; i < 7; i++) {
       const day = data.days.get(addDays(w, i));
-      if (!day || day.deleted || !day.sessionDone || !day.readiness || day.feedback?.rpe == null) continue;
+      if (!day || day.deleted || !day.sessionDone || !day.readiness || day.feedback?.rpe == null || unusual(day)) continue;
       const rpe = day.feedback.rpe;
       const feels = Object.values(day.feedback.lifts ?? {});
       const anyHard = feels.includes('hard');
@@ -190,13 +190,19 @@ export interface Decision {
   pending: boolean;
 }
 
-const isLower = (code: SessionCode | null) => !!code && LOWER_BODY_SESSIONS.includes(code);
+const isLower = (code: SessionCode | null | undefined) => !!code && LOWER_BODY_SESSIONS.includes(code);
+/** Legs trained that day, in either session. */
+const legsOn = (d: DayRecord | undefined) => isLower(d?.sessionCode) || isLower(d?.sessionCode2);
+/** Two sessions, or one fitted to the time: the effort says little about a usual session. */
+const unusual = (d: DayRecord | undefined) => !!d?.sessionCode2 || !!d?.fit;
 const lifted = (d: DayRecord | undefined) => !!d?.sessionDone && !!d.sessionCode;
 const hardDay = (d: DayRecord | undefined) => lifted(d) && (d?.readiness?.type === 'Full' || d?.readiness?.type === 'Moderate' || d?.readiness?.type === 'Spine-sparing' || d?.readiness?.type === 'Knee-sparing');
 
 export interface DecideInput {
   date: ISODate;
   code: SessionCode | null;
+  /** Second session the same day. */
+  extra?: SessionCode | null;
   data: Data;
   calibration: Calibration;
   status: 'before' | 'active' | 'paused' | 'done';
@@ -211,6 +217,7 @@ export function sessionTone(type: SessionType): 'moss' | 'gold' | 'ember' | 'ash
 
 export function decide(input: DecideInput): Decision {
   const { date, code, data, calibration } = input;
+  const legs = isLower(code) || isLower(input.extra);
   const day = data.days.get(date);
   const c = day?.checkin;
   const base = (type: SessionType, reason: string, extra: Partial<Decision> = {}): Decision => ({
@@ -242,7 +249,7 @@ export function decide(input: DecideInput): Decision {
   let cap: PainCap = null;
   const why: string[] = [];
   if (back >= 5 || radiating) { cap = 'recovery'; why.push(radiating ? 'Pain down the leg, numbness or weakness: no lifting.' : `Back pain ${back}: no lifting.`); }
-  else if (knee >= 5 && isLower(code)) { cap = 'upper'; why.push(`Knee pain ${knee} on a leg day: upper body only.`); }
+  else if (knee >= 5 && legs) { cap = 'upper'; why.push(`Knee pain ${knee} on a leg day: upper body only.`); }
   else if (back >= 3) { cap = 'spine'; why.push(`Back pain ${back}: no load on the spine.`); }
   else if (knee >= 3 && knee <= 4) { cap = 'knee'; why.push(`Knee pain ${knee}: knee-friendly swaps.`); }
   else if (knee >= 5) why.push(`Knee pain ${knee} on an upper day: train as the score allows.`);
@@ -274,9 +281,9 @@ export function decide(input: DecideInput): Decision {
     mods = modsForType('Recovery');
     reasons.unshift('6 lifting days in a row');
     why.push('Keep at least one full rest day a week.');
-  } else if (isLower(code) && mods.intensity !== 'light' && type !== 'Recovery') {
-    const hardLegs = last6.filter((d) => hardDay(d) && isLower(d?.sessionCode ?? null)).length;
-    if (hardDay(yesterday) && isLower(yesterday?.sessionCode ?? null)) {
+  } else if (legs && mods.intensity !== 'light' && type !== 'Recovery') {
+    const hardLegs = last6.filter((d) => hardDay(d) && legsOn(d)).length;
+    if (hardDay(yesterday) && legsOn(yesterday)) {
       mods.upper = true;
       reasons.unshift('hard leg day yesterday');
       why.push('Never two hard leg days in a row.');
@@ -290,7 +297,7 @@ export function decide(input: DecideInput): Decision {
   // A hard RPE on a Full day: the next session of that type starts at Moderate loads (5.3b.2).
   if (code && mods.intensity === 'full' && type === 'Full') {
     const prev = lastSessionOf(code, date, data);
-    if (prev?.readiness?.type === 'Full' && (prev.feedback?.rpe ?? 0) >= 9) {
+    if (prev?.readiness?.type === 'Full' && (prev.feedback?.rpe ?? 0) >= 9 && !unusual(prev)) {
       type = 'Moderate';
       mods = { ...modsForType('Moderate'), upper: mods.upper };
       reasons.unshift(`last ${code} was RPE ${prev.feedback?.rpe}`);
@@ -358,7 +365,7 @@ const capitalize = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 export function lastSessionOf(code: SessionCode, before: ISODate, data: Data): DayRecord | undefined {
   let best: DayRecord | undefined;
   for (const d of data.days.values()) {
-    if (d.deleted || d.id >= before || !d.sessionDone || d.sessionCode !== code) continue;
+    if (d.deleted || d.id >= before || !d.sessionDone || (d.sessionCode !== code && d.sessionCode2 !== code)) continue;
     if (!best || d.id > best.id) best = d;
   }
   return best;

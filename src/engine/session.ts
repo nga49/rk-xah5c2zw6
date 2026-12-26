@@ -83,6 +83,10 @@ export interface PlannedExercise {
   load: LoadSuggestion | null;
   changes: string[];
   conditional?: string;
+  /** Half of a pair, e.g. "A1": the exercise it alternates with, that one's sets, and the rest once it is alone. */
+  pair?: { tag: string; with: string; sets: number; alone_s: number };
+  /** Share of a working set one set counts for in weekly volume (circuit rounds). Absent: 1. */
+  counts?: number;
 }
 
 export interface CardioRx {
@@ -119,6 +123,12 @@ export interface SessionPlan {
   mobility: MobilityRx;
   /** Main lifts to ask "how did it feel" about after the session. */
   feedbackLifts: LiftKey[];
+  /** Second session served the same day, mixed into this one. */
+  code2?: SessionCode;
+  /** Rough length in minutes, when the session was mixed or fitted to the day. */
+  minutes?: number;
+  /** A circuit instead of the lifts. */
+  circuit?: { work_s: number; rest_s: number; rounds: number };
 }
 
 // ---------------------------------------------------------------- template and lifts
@@ -364,6 +374,8 @@ export interface BuildInput {
   data: Data;
   backPain?: number;
   tests?: TestItem[];
+  /** One of two sessions the same day: no extra goal sets are added on top. */
+  paired?: boolean;
 }
 
 const FAILURE_NOTE = 'Stop at RIR 1 or more';

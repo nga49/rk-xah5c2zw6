@@ -35,12 +35,14 @@ export function weekStats(date: ISODate, data: Data): WeekStats {
   const lifting = days.filter((d) => getPosition(d, data.plan).session).length;
   const codeTicks = recs.filter((r) => r?.code).map((r) => (r?.code ?? []).filter(Boolean).length / 5);
   const s = pos.season.n;
+  // Two sessions on one day are two sessions.
+  const sessions = recs.filter((r) => r?.sessionDone).length + recs.filter((r) => r?.sessionDone && r.sessionCode2).length;
   return {
     weekStart,
     checkins: recs.filter((r) => r?.checkin).length,
     readiness: mean(recs.map((r) => r?.readiness?.score).filter((x): x is number => x != null)),
-    sessions: recs.filter((r) => r?.sessionDone).length,
-    planned: lifting,
+    sessions,
+    planned: Math.max(lifting, sessions),
     sleepMin: mean(recs.map((r) => r?.checkin?.sleepMin).filter((x): x is number => x != null)),
     steps: mean(recs.map((r) => r?.steps).filter((x): x is number => x != null)),
     cardioMin: live(data.cardio).filter((c) => c.date >= weekStart && c.date <= date).reduce((n, c) => n + c.minutes, 0),

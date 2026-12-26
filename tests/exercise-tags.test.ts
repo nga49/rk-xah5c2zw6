@@ -134,7 +134,8 @@ describe('exercise tags: consistency', () => {
   });
 
   it('circuits are tagged at their worst part', () => {
-    const circuits = all.filter(([n]) => /goblet squat|thruster/i.test(n));
+    // A circuit is several exercises in one row: its name lists them.
+    const circuits = all.filter(([n]) => n.split(', ').length > 2);
     expect(circuits.length).toBeGreaterThan(0);
     for (const [, tg] of circuits) {
       expect(rank(LEVELS, tg.spinalLoad)).toBeGreaterThanOrEqual(2);

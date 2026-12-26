@@ -5,7 +5,7 @@
 import { addDays, startOfWeek } from '../engine/dates';
 import type { Data } from '../engine/model';
 import { getPosition } from '../engine/position';
-import { scheduledCode } from '../engine/schedule';
+import { isCatchUp, scheduledCode, scheduledExtra } from '../engine/schedule';
 import { modsForType, type BuildInput, type PlannedExercise, type SessionPlan } from '../engine/session';
 import { equipmentFor } from '../plan/exercises';
 import type { ISODate, LiftKey } from '../plan/types';
@@ -14,7 +14,7 @@ import { constraintsOn, judge, unsafeFill, type Ctx } from './constraints';
 import { FILL } from './rules';
 import { travelling } from './travel';
 import { tagsFor } from './tags';
-import { addSession, FILL_PRIORITY, floorFor, FLOOR, musclesOf, type Core, type GoalMuscle, type MuscleCount } from './volume';
+import { addSession, FILL_PRIORITY, floorFor, FLOOR, joined, musclesOf, type Core, type GoalMuscle, type MuscleCount } from './volume';
 import { accessoryProgress } from '../engine/loads';
 import { takesLoad } from '../plan/exercises';
 import { unitsOf } from '../engine/units';
@@ -91,11 +91,15 @@ function buildWeek(monday: ISODate, data: Data, core: Core): WeekPlan {
     }
     const travel = travelling(date, data);
     const kit = ctx?.kit ?? (travel ? TRAVEL_KIT : null);
-    const input: BuildInput = { date, code, pos, mods: modsForType(travel ? 'Travel' : 'Full'), data };
-    const o = core(input);
-    addSession(original, o.exercises);
+    const extra = travel ? null : scheduledExtra(date, data);
+    const inputs: BuildInput[] = (extra ? [code, extra] : [code]).map((c) => ({ date, code: c, pos, mods: modsForType(travel ? 'Travel' : 'Full'), data }));
+    // A session caught up here already counts on the day it was planned.
+    const counted = (plans: SessionPlan[]) => joined(isCatchUp(date, data) ? plans.slice(0, 1) : plans).exercises;
+    const cores = inputs.map(core);
+    const o = joined(cores);
+    addSession(original, counted(cores));
     if (!ctx) {
-      addSession(adapted, o.exercises);
+      addSession(adapted, counted(cores));
       days.push({ date, ctx, original: o, adapted: o, removed: 0, kit });
       continue;
     }
@@ -103,15 +107,19 @@ function buildWeek(monday: ISODate, data: Data, core: Core): WeekPlan {
       days.push({ date, ctx, original: o, adapted: null, removed: 0, kit });
       continue;
     }
-    const pre = preBuild(input, ctx);
-    const f = filterSession(core(pre), pre, ctx, kit);
-    addSession(adapted, f.plan.exercises);
-    for (const b of f.blocked) {
+    const parts = inputs.map((input) => {
+      const pre = preBuild(input, ctx);
+      return filterSession(core(pre), pre, ctx, kit);
+    });
+    const plan = joined(parts.map((f) => f.plan));
+    addSession(adapted, counted(parts.map((f) => f.plan)));
+    for (const b of parts.flatMap((f) => f.blocked)) {
       for (const mu of musclesOf(b.row)) if (!pausedWhy.has(mu)) pausedWhy.set(mu, b.area?.label ?? b.why);
       if (b.row.lift && b.row.role === 'main') pausedLifts.set(b.row.lift, b.area?.label ?? b.why);
     }
-    for (const l of f.ramped) if (!pausedLifts.has(l)) pausedLifts.set(l, 'return ramp');
-    days.push({ date, ctx, original: o, adapted: f.plan, removed: f.removed, kit });
+    for (const l of parts.flatMap((f) => f.ramped)) if (!pausedLifts.has(l)) pausedLifts.set(l, 'return ramp');
+    // Two sessions the same day are enough work: no fills there.
+    days.push({ date, ctx, original: o, adapted: plan, removed: extra ? 0 : parts[0].removed, kit });
   }
   // A muscle is paused only when every row that trained it this week is protected.
   const paused = new Map<GoalMuscle, string>();
