@@ -4,13 +4,15 @@
 import { HEAVY_SESSIONS } from '../plan';
 import type { ISODate, SessionCode } from '../plan/types';
 import { CIRCUIT, noCircuit } from './circuit';
-import { MIX_MIN, sessionMinutes, weekWorth } from './compose';
+import { codeOf, MIX_MIN, sessionMinutes, weekWorth } from './compose';
 import type { Data, DayRecord, Fit } from './model';
+import { keptKey } from './named';
 import { weekNeed } from './need';
-import { loggedOn, secondPatch, setsSoFar } from './record';
+import { backInPlace, doneRows, loggedOn, secondPatch, setsSoFar } from './record';
 import { withChoice, type WeekChoice } from './schedule';
 import type { SessionPlan } from './session';
 import { computeDay, type DayView } from './today';
+import { replanned } from './trained';
 
 /** Minutes on offer: for one session, and for two (next to the standard mix and everything). */
 export const TIMES = { one: [20, 30, 45], two: [45, 60, 75] } as const;
@@ -18,12 +20,28 @@ export const TIMES = { one: [20, 30, 45], two: [45, 60, 75] } as const;
 const withDay = (data: Data, date: ISODate, patch: Partial<DayRecord>): Data => ({ ...data, days: new Map(data.days).set(date, { ...(data.days.get(date) ?? { id: date, updatedAt: 0 }), ...patch }) });
 
 /** The data as it would be with this length chosen. */
-export const withFit = (data: Data, date: ISODate, fit: Fit | null): Data => withDay(data, date, { fit });
+export const withFit = (data: Data, date: ISODate, fit: Fit | null): Data => withDay(data, date, { fit, ...replanned(data.days.get(date)) });
+
+/**
+ * What the day itself stores when its second session becomes `second` (none: it leaves). `plan` is the day's list until
+ * now, `next` the data with the new week. Sets kept by name go back to their own rows where the new list has them.
+ */
+export function pairPatch(on: ISODate, plan: SessionPlan, data: Data, next: Data, second: SessionCode | undefined): Partial<DayRecord> {
+  const day = data.days.get(on);
+  const log = loggedOn(on, data);
+  const patch = secondPatch(plan, day, log, second);
+  const rec: DayRecord = { ...(day ?? { id: on, updatedAt: 0 }), ...patch };
+  if (!Object.keys(rec.session ?? {}).some((k) => k.startsWith(keptKey('')))) return patch;
+  // Every row of the new day, with nothing left out for time.
+  const list = computeDay(on, withDay(next, on, { ...rec, fit: { min: null, style: 'lifts' } }), new Date(`${on}T08:00:00`)).session.exercises;
+  const left = plan.code2 && plan.code2 !== second ? doneRows(plan, day, log).filter(({ e }) => codeOf(e.key) === plan.code2).map(({ e }) => e.name) : [];
+  return { ...patch, ...backInPlace(list, rec, left) };
+}
 
 /** The data as it would be with this week chosen, second session included. */
 export function withPair(view: DayView, data: Data, on: ISODate, choice: WeekChoice): Data {
   const next = withChoice(data, view.date, choice);
-  return on === view.date ? withDay(next, on, secondPatch(view.session, data.days.get(on), loggedOn(on, data), choice.second)) : next;
+  return on === view.date ? withDay(next, on, pairPatch(on, view.session, data, next, choice.second)) : next;
 }
 
 export interface TimeChoice {

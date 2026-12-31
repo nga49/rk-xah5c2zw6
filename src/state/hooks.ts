@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useLiveQuery } from 'dexie-react-hooks';
 import { db } from '../db/db';
 import { allDevice, loadData, type DeviceSettings } from '../db/store';
@@ -35,6 +35,48 @@ export function useToday(): { date: ISODate; now: Date } {
 export function useDay(data: Data | undefined, date: ISODate, now: Date): DayView | null {
   const hour = now.getHours();
   return useMemo(() => (data ? computeDay(date, data, now) : null), [data, date, hour]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+/** Saves a value being typed or stepped a moment after its last change, or at once with `flush`. */
+export function useSaveSoon<T>(save: (value: T) => void, ms = 700) {
+  const latest = useRef(save);
+  latest.current = save;
+  const waiting = useRef<{ value: T; id: ReturnType<typeof setTimeout> } | null>(null);
+  return useMemo(() => {
+    const drop = () => {
+      if (waiting.current) clearTimeout(waiting.current.id);
+      waiting.current = null;
+    };
+    const flush = () => {
+      const w = waiting.current;
+      drop();
+      if (w) latest.current(w.value);
+    };
+    const soon = (value: T) => {
+      drop();
+      waiting.current = { value, id: setTimeout(flush, ms) };
+    };
+    return { soon, flush, drop };
+  }, [ms]);
+}
+
+/** Runs when this part of the screen goes away, or the app does: the last moment to save what is still being typed. */
+export function useOnLeave(leave: () => void): void {
+  const latest = useRef(leave);
+  latest.current = leave;
+  useEffect(() => {
+    const go = () => latest.current();
+    const onHide = () => {
+      if (document.visibilityState === 'hidden') go();
+    };
+    document.addEventListener('visibilitychange', onHide);
+    window.addEventListener('pagehide', go);
+    return () => {
+      document.removeEventListener('visibilitychange', onHide);
+      window.removeEventListener('pagehide', go);
+      go();
+    };
+  }, []);
 }
 
 // ---------------------------------------------------------------- hash routes
@@ -96,7 +138,22 @@ export interface RestTimer {
   /** Interval circuits: the stretches after this one. */
   then?: Interval[];
 }
-const timerStore = store<RestTimer | null>(null);
+const TIMER_KEY = 'ragnarok.timer';
+/** The timer that was running when the app had to load itself again. */
+function keptTimer(): RestTimer | null {
+  try {
+    const text = sessionStorage.getItem(TIMER_KEY);
+    sessionStorage.removeItem(TIMER_KEY);
+    return text ? (JSON.parse(text) as RestTimer) : null;
+  } catch {
+    return null;
+  }
+}
+const timerStore = store<RestTimer | null>(keptTimer());
+export function keepTimer(): void {
+  const t = timerStore.get();
+  if (t) sessionStorage.setItem(TIMER_KEY, JSON.stringify(t));
+}
 export function startRest(seconds: number, label: string, words: { title?: string; over?: string } = {}): void {
   if (seconds <= 0) return;
   timerStore.set({ endsAt: Date.now() + seconds * 1000, total: seconds, label, ...words });

@@ -242,7 +242,7 @@ export function Field({ label, children, group }: { label: string; children: Rea
 }
 
 /** Number field that keeps what you type and reports a number (or undefined when empty). */
-export function NumInput({ value, onChange, unit, step = 'any', placeholder, label, className, min, max }: { value: number | undefined; onChange: (v: number | undefined) => void; unit?: string; step?: string; placeholder?: string; label?: string; className?: string; min?: number; max?: number }) {
+export function NumInput({ value, onChange, onFocus, onBlur, unit, step = 'any', placeholder, label, className, min, max }: { value: number | undefined; onChange: (v: number | undefined) => void; onFocus?: () => void; onBlur?: () => void; unit?: string; step?: string; placeholder?: string; label?: string; className?: string; min?: number; max?: number }) {
   const [text, setText] = useState(value == null ? '' : String(value));
   useEffect(() => {
     const parsed = text === '' ? undefined : Number(text.replace(',', '.'));
@@ -259,6 +259,8 @@ export function NumInput({ value, onChange, unit, step = 'any', placeholder, lab
       aria-label={label}
       placeholder={placeholder}
       value={text}
+      onFocus={onFocus}
+      onBlur={onBlur}
       onChange={(e) => {
         const t = e.target.value.replace(/[^0-9.,]/g, '');
         setText(t);

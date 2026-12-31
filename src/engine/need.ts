@@ -10,6 +10,7 @@ import type { Data } from './model';
 import { getPosition } from './position';
 import { dayFinished, scheduledCode, scheduledExtra } from './schedule';
 import { buildSession, buildSessionCore, modsForType } from './session';
+import { hasSessions } from './trained';
 
 export interface Need {
   /** Weekly target per muscle: the rule, or the plan's own total in an easier week. */
@@ -60,7 +61,7 @@ function compute(date: ISODate, data: Data, asOf: ISODate): Need {
   for (let i = 0; i <= 5; i++) {
     const d = addDays(monday, i);
     const pos = getPosition(d, data.plan);
-    if (pos.status !== 'active') continue;
+    if (!hasSessions(pos, data.days.get(d))) continue;
     const code = WEEKDAY_SESSIONS[i];
     if (code) addSession(written, buildSessionCore({ date: d, code, pos, mods: modsForType('Full'), data }).exercises);
     if (d === date) continue;

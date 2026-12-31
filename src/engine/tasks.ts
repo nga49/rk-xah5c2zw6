@@ -97,7 +97,7 @@ export function buildTasks(ctx: TaskContext): { training: Task[]; mind: Task[] }
 
   if (!before) {
     let label: string;
-    if (paused) label = 'Paused · walk';
+    if (paused && !plan.code) label = 'Paused · walk';
     else if (!plan.code) label = 'Rest · walk';
     else if (plan.mods.recovery) label = 'Recovery · walk, back reset, breathe';
     else label = `${plan.title} · ${type ?? plan.mods.type}`;

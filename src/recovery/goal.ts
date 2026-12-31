@@ -11,6 +11,7 @@ import { codesDone, dayFinished, doneThisWeek, isCatchUp, scheduledExtra, sessio
 import { buildSessionCore, type PlannedExercise } from '../engine/session';
 import { targetWeight } from '../engine/stats';
 import { computeDay } from '../engine/today';
+import { hasSessions } from '../engine/trained';
 import { unitsOf } from '../engine/units';
 import type { ISODate, LiftKey } from '../plan/types';
 import type { RecordOf } from './model';
@@ -88,8 +89,8 @@ export function weekVolume(date: ISODate, data: Data, sig: GoalSignals = goalSig
   for (let i = 0; i < 7; i++) {
     const d = addDays(monday, i);
     const pos = getPosition(d, data.plan);
-    if (pos.status !== 'active' || !sessionsOn(d, data).code) continue;
     const day = data.days.get(d);
+    if (!hasSessions(pos, day) || !sessionsOn(d, data).code) continue;
     const session = computeDay(d, data, now).session;
     const performed = (e: PlannedExercise) => performedSets(day, e);
     const past = d < date || (d === date && dayFinished(day, session.code2));

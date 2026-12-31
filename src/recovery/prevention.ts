@@ -10,6 +10,7 @@ import { getPosition } from '../engine/position';
 import { namedRows } from '../engine/named';
 import { scheduledCode, scheduledExtra } from '../engine/schedule';
 import { buildSession, modsForType, type PlannedExercise } from '../engine/session';
+import { asTicked, hasSessions, keptRows, listOf, withLost } from '../engine/trained';
 import type { Units } from '../engine/units';
 import type { Equipment } from '../plan/exercises';
 import type { ISODate, SessionCode } from '../plan/types';
@@ -56,9 +57,10 @@ export function rampCheck(w: RecordOf<'warmup'> | undefined, workKg: number, sta
 const sessionMemo = new WeakMap<Data, Map<ISODate, PlannedExercise[]>>();
 
 /**
- * The rows a past day may have served, by key (rebuilt from the stored day type; never calls computeDay).
- * On a day with two sessions, or with its own record, every session it may have held is rebuilt: the ticks say
- * what was done, and they count wherever the week's plan moved afterwards.
+ * The rows a past day may have served, by key: the list written down when it was finished, or rebuilt from the stored
+ * day type (never calls computeDay). On a day with two sessions, or with its own record, every session it may have
+ * held is rebuilt: the ticks say what was done, and they count wherever the week's plan moved afterwards. Sets ticked
+ * that the plan would no longer give, after an injury or a late check-in, count too.
  */
 export function servedOn(date: ISODate, data: Data): PlannedExercise[] {
   let m = sessionMemo.get(data);
@@ -68,17 +70,20 @@ export function servedOn(date: ISODate, data: Data): PlannedExercise[] {
   const pos = getPosition(date, data.plan);
   const day = data.days.get(date);
   const codes: SessionCode[] = [];
-  if (pos.status === 'active') {
+  if (hasSessions(pos, day)) {
     const plan = scheduledCode(date, data);
     const extra = scheduledExtra(date, data);
     for (const c of [day?.sessionCode ?? plan, ...(day?.exact || extra ? [day?.sessionCode2, plan, extra] : [])]) if (c && !codes.includes(c)) codes.push(c);
   }
-  const mods = modsForType(day?.travelMode ? 'Travel' : (day?.readiness?.type ?? 'Full'));
-  const all = [...codes.flatMap((code) => buildSession({ date, code, pos, mods, data, ...(codes.length > 1 ? { paired: true } : {}) }).exercises), ...namedRows(day?.session)];
+  const mods = modsForType(listOf(day)?.type ?? (day?.travelMode ? 'Travel' : (day?.readiness?.type ?? 'Full')));
+  const own = { date, code: codes[0] ?? null, pos, mods, data };
+  const built = codes.flatMap((code) => asTicked(day, buildSession({ ...own, code, ...(codes.length > 1 ? { paired: true } : {}) }).exercises));
+  const all = [...namedRows(day?.session), ...((listOf(day) && keptRows(own, built, codes)) || built)];
   // A hotel or recovery day gives the same rows whatever the session.
-  const rows = all.filter((e, i) => all.findIndex((x) => x.key === e.key) === i);
-  m.set(date, rows);
-  return rows;
+  const { rows, lost } = withLost(own, all.filter((e, i) => all.findIndex((x) => x.key === e.key) === i));
+  const out = [...rows, ...(codes.length ? lost : [])];
+  m.set(date, out);
+  return out;
 }
 
 /** Sets done per muscle in the week starting on a Monday. */

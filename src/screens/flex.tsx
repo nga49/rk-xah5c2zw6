@@ -7,7 +7,7 @@ import { addDays, startOfWeek, weekday, weekdayName, weekdayShort } from '../eng
 import { byTicks } from '../engine/record';
 import type { Data } from '../engine/model';
 import { lengths, preview, waysToSpend, withPair, type TimeChoice } from '../engine/options';
-import { catchUp, codesDone, dayFinished, pairName, scheduledCode, scheduledExtra, secondChoices, weekPair, type WeekChoice } from '../engine/schedule';
+import { catchUp, codesDone, dayFinished, pairName, scheduledCode, scheduledExtra, secondChoices, sessionsOn, weekPair, type WeekChoice } from '../engine/schedule';
 import type { PlannedExercise, SessionPlan } from '../engine/session';
 import { computeDay, type DayView } from '../engine/today';
 import { PLAN_START, SESSION_TONE } from '../plan';
@@ -79,7 +79,7 @@ export function SecondSheet({ view, data, on, onClose }: { view: DayView; data: 
 /** Where a session was meant to be this week, in a few words. */
 function planned(code: SessionCode, on: ISODate, today: ISODate, data: Data): string {
   for (let d = startOfWeek(today); d <= addDays(startOfWeek(today), 5); d = addDays(d, 1)) {
-    if (d === on || (scheduledCode(d, data) !== code && scheduledExtra(d, data) !== code)) continue;
+    if (scheduledCode(d, data) !== code && (d === on || scheduledExtra(d, data) !== code)) continue;
     return d < today ? `Missed on ${weekdayName(d)}` : `Planned ${d === today ? 'today' : `on ${weekdayName(d)}`}`;
   }
   return 'Skipped so far this week';
@@ -94,7 +94,7 @@ function caution(view: DayView): string | null {
 }
 
 function SecondBody({ view, data, on, onClose }: { view: DayView; data: Data; on: ISODate; onClose: () => void }) {
-  const current = scheduledExtra(on, data);
+  const current = sessionsOn(on, data).extra;
   const options = useMemo(() => {
     const alone = current ? weekPair(on, null, view.date, data, PLAN_START) : null;
     return [...secondChoices(on, view.date, data, PLAN_START), ...(alone ? [alone] : [])].map((c) => {

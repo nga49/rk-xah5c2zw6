@@ -13,7 +13,8 @@ A private training and mindset companion for one person: a four-year plan (36 bl
 
 - **Missed a session, energy to spare**: Train → Second session. Two sessions become one of about 90 minutes: big lifts first, small exercises in pairs, nothing done twice. It can also be set for a day ahead, in This week.
 - **20, 30 or 45 minutes only**: Train → Short on time. It shows the exercises to put first for this week, or (up to 30 minutes) an interval circuit on the same muscles.
-- Both count in the week, the goal, the review and the backup. The plan, its dates and its loads do not change, and every other day is served exactly as written.
+- **Something not written down, or wrong**: Today → tap the day in Last 14 days → Sets and weights. A session done but not on record is added there too.
+- All of it counts in the week, the goal, the review and the backup. The plan, its dates and its loads do not change, and every other day is served exactly as written.
 
 ## Injury and recovery module (optional)
 

@@ -1,32 +1,40 @@
 import { db } from '../db/db';
-import { loadData, newId, now, patchDay, put, remove, setTask } from '../db/store';
+import { atomic, loadData, newId, now, patchDay, put, remove, setTask } from '../db/store';
 import { codeOf, serveSession } from '../engine/compose';
 import { addDays, startOfWeek } from '../engine/dates';
 import { epley } from '../engine/formulas';
 import type { InsightAction } from '../engine/insights';
-import type { CardioType, Checkin, Data, DayRecord, Feel, Fit, Mark, ReadinessSnapshot, SessionType } from '../engine/model';
+import type { CardioType, Checkin, Data, DayRecord, Feel, Fit, Mark, ReadinessSnapshot, SessionType, WorkingWeight } from '../engine/model';
+import { pairPatch } from '../engine/options';
 import type { PlannedExercise, SessionPlan } from '../engine/session';
-import { byTicks, doneRows, finishedRecord, loggedOn, rowsAfterwards, secondPatch, setsSoFar, spelledOut } from '../engine/record';
-import { extrasFor, pairName, scheduledCode, scheduledExtra, swapFor, weekPair, type WeekChoice } from '../engine/schedule';
-import { computeDay, type DayView } from '../engine/today';
+import { backInPlace, byTicks, doneRows, finishedRecord, isCounted, loggedOn, rowsAfterwards, setsSoFar, spelledOut, type DoneRow } from '../engine/record';
+import { extrasFor, pairName, scheduledCode, scheduledExtra, swapFor, weekPair, withChoice, type WeekChoice } from '../engine/schedule';
+import { computeDay, wholeDay, type DayView } from '../engine/today';
+import { listOf, replanned, tickedAs, trainedAs, typeOn } from '../engine/trained';
 import type { ISODate, LiftKey, SessionCode } from '../plan/types';
 import { DAILY_CODE, PLAN_START } from '../plan';
+import { takesLoad } from '../plan/exercises';
 import { toast } from './hooks';
 
 export async function saveCheckin(date: ISODate, c: Checkin): Promise<void> {
-  await patchDay(date, { checkin: c, override: null });
+  const data = await loadData();
+  const day = data.days.get(date);
+  // The first check-in of a day already trained, on a phone that did not write its list down yet: that comes first.
+  const list = day?.sessionDone && !listOf(day) && !day.checkin ? trainedAs(wholeDay(computeDay(date, data, new Date(`${date}T12:00:00`)), data)) : {};
+  await patchDay(date, (d) => ({ checkin: c, override: null, ...replanned(d), ...list }));
 }
 
 export async function setOverride(date: ISODate, type: SessionType | null): Promise<void> {
-  await patchDay(date, { override: type });
+  await patchDay(date, (d) => ({ override: type, ...replanned(d) }));
 }
 
 /** Keep the stored readiness snapshot in step with the engine, for history and charts. */
 export async function syncReadiness(view: DayView): Promise<void> {
   const d = view.decision;
   if (!d.readiness) return;
-  const snap: ReadinessSnapshot = { score: d.readiness.score, type: d.type, reasons: [d.reason], overridden: d.overridden };
-  const prev = (await db.days.get(view.date))?.readiness;
+  const day = await db.days.get(view.date);
+  const snap: ReadinessSnapshot = { score: d.readiness.score, type: typeOn(day, view.code, d.type), reasons: [d.reason], overridden: d.overridden };
+  const prev = day?.readiness;
   if (prev && prev.score === snap.score && prev.type === snap.type && prev.overridden === snap.overridden && prev.reasons[0] === snap.reasons[0]) return;
   await patchDay(view.date, { readiness: snap });
 }
@@ -37,8 +45,9 @@ export async function setSteps(date: ISODate, steps: number | undefined): Promis
   await patchDay(date, { steps });
 }
 
-export async function setMobility(date: ISODate, minutes: number | undefined): Promise<void> {
-  await patchDay(date, { mobilityMin: minutes });
+/** Adds to what is stored, not to what the screen shows: two quick taps are both counted. */
+export async function addMobility(date: ISODate, minutes: number): Promise<void> {
+  await patchDay(date, (d) => ({ mobilityMin: (d.mobilityMin ?? 0) + minutes }));
 }
 
 export async function toggleCode(date: ISODate, i: number): Promise<void> {
@@ -62,39 +71,96 @@ export async function logCardio(date: ISODate, type: CardioType, minutes: number
 
 // ---------------------------------------------------------------- the session
 
-export async function tickSet(date: ISODate, key: string, count: number): Promise<void> {
-  await patchDay(date, (d) => ({ session: { ...(d.session ?? {}), [key]: count } }));
-}
+/**
+ * Sets ticked of an exercise. Back to none on a day still open leaves the row as if it was never touched; on a finished
+ * one it says none was done. A second session added afterwards can be removed again: a correction to the first one stays.
+ * `ex`: the exercise behind the key, kept with the tick.
+ */
+export const tickSet = (date: ISODate, key: string, count: number, ex?: PlannedExercise): Promise<DayRecord> =>
+  patchDay(date, (d) => {
+    const write = (ticks: Record<string, number> | undefined) => {
+      const out = { ...(ticks ?? {}), [key]: count };
+      if (!count && !d.sessionDone) delete out[key];
+      return out;
+    };
+    return { session: write(d.session), ...(count && ex ? tickedAs(d, ex) : {}), ...(d.before && codeOf(key) !== d.sessionCode2 ? { before: { ...d.before, session: write(d.before.session) } } : {}) };
+  });
 
 /** A circuit round: the same count on every station. */
 export async function tickRounds(date: ISODate, keys: string[], rounds: number): Promise<void> {
   await patchDay(date, (d) => ({ session: { ...(d.session ?? {}), ...Object.fromEntries(keys.map((k) => [k, rounds])) } }));
 }
 
-/** Ticking an exercise saves the weight used (pre-filled with the suggestion). */
-export async function logExercise(date: ISODate, ex: PlannedExercise, kg: number, mark: Mark | null = null, assumed = false): Promise<void> {
-  const existing = (await db.weights.where('date').equals(date).toArray()).find((w) => !w.deleted && w.exercise === ex.name);
-  await put('weights', { ...(existing ?? { id: newId() }), date, exercise: ex.name, kg, mark, lift: ex.lift, reps: ex.repsTop ?? undefined, sets: ex.sets, assumed, deleted: false });
-}
+/** The entries for an exercise on a date, the newest edit first, ones taken back included. */
+const entriesOf = async (date: ISODate, name: string): Promise<WorkingWeight[]> =>
+  (await db.weights.where('date').equals(date).toArray()).filter((w) => w.exercise === name).sort((a, b) => b.updatedAt - a.updatedAt);
+const weightOf = async (date: ISODate, name: string): Promise<WorkingWeight | undefined> => (await entriesOf(date, name)).find((w) => !w.deleted);
 
-export async function unlogExercise(date: ISODate, name: string): Promise<void> {
-  const existing = (await db.weights.where('date').equals(date).toArray()).find((w) => !w.deleted && w.exercise === name);
-  if (existing) await remove('weights', existing.id);
-}
+/** The weight used for an exercise on a date: one entry, updated in place, also after it was taken back. Clean or Hard stays. */
+export const logExercise = (date: ISODate, ex: PlannedExercise, kg: number, assumed = false): Promise<void> =>
+  atomic(['weights'], async () => {
+    const all = await entriesOf(date, ex.name);
+    const row = all.find((w) => !w.deleted) ?? all[0];
+    await put('weights', { ...(row ?? { id: newId() }), date, exercise: ex.name, kg, mark: assumed ? null : row?.mark ?? null, lift: ex.lift, reps: ex.repsTop ?? undefined, sets: ex.sets, assumed, deleted: false });
+  });
 
-export async function markExercise(date: ISODate, name: string, mark: Mark | null): Promise<void> {
-  const existing = (await db.weights.where('date').equals(date).toArray()).find((w) => !w.deleted && w.exercise === name);
-  if (existing) await put('weights', { ...existing, mark });
-}
+export const unlogExercise = (date: ISODate, name: string): Promise<void> =>
+  atomic(['weights'], async () => {
+    for (const row of await entriesOf(date, name)) if (!row.deleted) await remove('weights', row.id);
+  });
 
-/** Untouched exercises get the suggested weight, as an assumption. */
-async function assumeWeights(date: ISODate, rows: PlannedExercise[]): Promise<void> {
-  const logged = new Set((await db.weights.where('date').equals(date).toArray()).filter((w) => !w.deleted).map((w) => w.exercise));
+export const markExercise = (date: ISODate, name: string, mark: Mark | null): Promise<void> =>
+  atomic(['weights'], async () => {
+    const row = await weightOf(date, name);
+    if (row) await put('weights', { ...row, mark });
+  });
+
+const typedWith = (name: string, kg: number | undefined) => (d: DayRecord): Partial<DayRecord> => {
+  const typed = { ...(d.typed ?? {}) };
+  if (kg == null) delete typed[name];
+  else typed[name] = kg;
+  return { typed };
+};
+
+/**
+ * Sets done of an exercise, and with them the weight in its field (`kg`), in one step: ticks and weight always tell the
+ * same story. All sets log it, on a finished day any set does; none takes it back, but the field keeps showing it.
+ */
+export const tickExercise = (date: ISODate, ex: PlannedExercise, sets: number, kg?: number): Promise<void> =>
+  atomic(['days', 'weights'], async () => {
+    const day = await tickSet(date, ex.key, sets, ex);
+    const row = await weightOf(date, ex.name);
+    if (sets) {
+      if (kg != null && (!row || row.assumed) && isCounted(day, ex)) await logExercise(date, ex, kg);
+    } else if (row) {
+      if (!row.assumed && day.typed?.[ex.name] !== row.kg) await patchDay(date, typedWith(ex.name, row.kg));
+      await unlogExercise(date, ex.name);
+    }
+  });
+
+/**
+ * The weight typed for an exercise. Kept with the day at once, whether its sets are ticked before or after; it goes into
+ * the log when the exercise is done, straight away when it already is. None: back to nothing typed.
+ */
+export const keepWeight = (date: ISODate, ex: PlannedExercise, kg: number | undefined): Promise<void> =>
+  atomic(['days', 'weights'], async () => {
+    const day = await patchDay(date, typedWith(ex.name, kg));
+    if (kg == null) await unlogExercise(date, ex.name);
+    else if (isCounted(day, ex) || (await weightOf(date, ex.name))) await logExercise(date, ex, kg);
+  });
+
+/** Weights for exercises done but not logged yet: the one typed, or else (`assume`) the suggestion, marked as an assumption. */
+async function fillWeights(date: ISODate, rows: PlannedExercise[], assume = true): Promise<void> {
+  const typed = (await db.days.get(date))?.typed ?? {};
   for (const ex of rows) {
-    if (ex.role === 'test' || logged.has(ex.name) || ex.load?.kg == null) continue;
-    await logExercise(date, ex, ex.load.kg, null, true);
+    if (ex.role === 'test' || (await weightOf(date, ex.name))) continue;
+    const kg = takesLoad(ex.equipment) ? typed[ex.name] : undefined;
+    if (kg != null) await logExercise(date, ex, kg);
+    else if (assume && ex.load?.kg != null) await logExercise(date, ex, ex.load.kg, true);
   }
 }
+
+const withSets = (rows: DoneRow[]): PlannedExercise[] => rows.map(({ e, sets }) => ({ ...e, sets }));
 
 /** The day's record and what was logged on it, straight from the database: the screen may be a tick behind. */
 async function dayNow(date: ISODate) {
@@ -104,39 +170,47 @@ async function dayNow(date: ISODate) {
 
 /**
  * Finish: session done, feedback saved, untouched exercises assumed done at the suggestion. With two sessions, or
- * one fitted to the time, the sets are written down one by one instead: `rest` says whether rows left blank were done.
+ * one fitted to the time, the sets are written down one by one instead: `rest` says whether rows left blank were done,
+ * `did` which of the two sessions count (left out: every one that was trained). All of it is saved, or none of it.
  */
-export async function finishSession(date: ISODate, plan: SessionPlan, view: DayView, rpe: number | undefined, lifts: Partial<Record<LiftKey, Feel>>, rest = true): Promise<void> {
+export async function finishSession(date: ISODate, plan: SessionPlan, view: DayView, rpe: number | undefined, lifts: Partial<Record<LiftKey, Feel>>, rest = true, did?: SessionCode[]): Promise<void> {
   const d = view.decision;
   const readiness: ReadinessSnapshot | undefined = d.readiness ? { score: d.readiness.score, type: d.type, reasons: [d.reason], overridden: d.overridden } : undefined;
-  if (byTicks(plan)) {
-    const { day, log } = await dayNow(date);
-    const rows = doneRows(plan, day, log, rest);
-    await assumeWeights(date, rows.map(({ e, sets }) => ({ ...e, sets })));
-    // After a second session the answers add to the first one's.
-    await patchDay(date, (prev) => ({
-      sessionDone: true,
-      ...finishedRecord(plan, prev, rows),
-      feedback: { rpe: rpe ?? (prev.sessionDone ? prev.feedback?.rpe : undefined), lifts: { ...(prev.sessionDone ? prev.feedback?.lifts : {}), ...lifts } },
-      ...(readiness ? { readiness } : {}),
-    }));
-  } else {
-    await assumeWeights(date, plan.exercises);
-    await patchDay(date, (prev) => ({ sessionDone: true, sessionCode: plan.code, feedback: { rpe, lifts }, ...(prev.fit ? { fit: null } : {}), ...(readiness ? { readiness } : {}) }));
-  }
+  await atomic(['days', 'weights', 'maxes'], async () => {
+    if (byTicks(plan)) {
+      const { day, log } = await dayNow(date);
+      const rows = doneRows(plan, day, log, rest);
+      await fillWeights(date, withSets(rows));
+      // After a second session the answers add to the first one's.
+      await patchDay(date, (prev) => ({
+        sessionDone: true,
+        ...finishedRecord(plan, prev, rows, did),
+        feedback: { rpe: rpe ?? (prev.sessionDone ? prev.feedback?.rpe : undefined), lifts: { ...(prev.sessionDone ? prev.feedback?.lifts : {}), ...lifts } },
+        ...(readiness ? { readiness } : {}),
+      }));
+    } else {
+      await fillWeights(date, plan.exercises);
+      await patchDay(date, (prev) => ({ sessionDone: true, sessionCode: plan.code, ...trainedAs(plan, prev), feedback: { rpe, lifts }, ...(prev.fit ? { fit: null } : {}), ...(readiness ? { readiness } : {}) }));
+    }
+  });
   toast('Session saved');
 }
 
-/** A past session ticked off afterwards: marked done, with no weights or feedback invented. */
-export async function markSessionDone(date: ISODate, code: SessionCode): Promise<void> {
-  await patchDay(date, { sessionDone: true, sessionCode: code });
-}
+/** A past session ticked off afterwards: marked done, with no weights or feedback invented. Weights typed on the day are logged. */
+export const markSessionDone = (date: ISODate, code: SessionCode, plan?: SessionPlan): Promise<void> =>
+  atomic(['days', 'weights'], async () => {
+    if (plan) await fillWeights(date, plan.exercises, false);
+    await patchDay(date, (prev) => ({ sessionDone: true, sessionCode: code, ...(plan ? trainedAs(plan, prev) : {}) }));
+  });
 
 /** The same for a past day with two sessions, or a short one: written down set by set. `did`: which of the two were done. */
-export async function markFittedDone(date: ISODate, plan: SessionPlan, did: SessionCode[]): Promise<void> {
-  const { day, log } = await dayNow(date);
-  await patchDay(date, (prev) => ({ sessionDone: true, ...finishedRecord(plan, prev, rowsAfterwards(plan, day, log, did), did) }));
-}
+export const markFittedDone = (date: ISODate, plan: SessionPlan, did: SessionCode[]): Promise<void> =>
+  atomic(['days', 'weights', 'maxes'], async () => {
+    const { day, log } = await dayNow(date);
+    const rows = rowsAfterwards(plan, day, log, did);
+    await fillWeights(date, withSets(rows), false);
+    await patchDay(date, (prev) => ({ sessionDone: true, ...finishedRecord(plan, prev, rows, did) }));
+  });
 
 export async function reopenSession(date: ISODate): Promise<void> {
   await patchDay(date, (d) => ({ sessionDone: false, ...(d.exact ? { exact: false, sessionCode2: null } : {}) }));
@@ -150,18 +224,18 @@ const minutesWord = (min: number, style: Fit['style']) => (style === 'hiit' ? `$
 export async function chooseTime(date: ISODate, view: DayView, choice: Pick<Fit, 'min' | 'style'> | null): Promise<void> {
   const { day, log } = await dayNow(date);
   const had = setsSoFar(view.session, day, log);
-  await patchDay(date, { fit: choice ? { ...choice, ...(Object.keys(had).length ? { had } : {}) } : null });
+  await patchDay(date, (d) => ({ fit: choice ? { ...choice, ...(Object.keys(had).length ? { had } : {}) } : null, ...replanned(d) }));
   toast(choice?.min != null ? `${minutesWord(choice.min, choice.style)} ready` : 'Back to the full session');
 }
 
 /** A second session on a day of this week, another one instead, or none again. */
 export async function chooseSecond(on: ISODate, choice: WeekChoice, view: DayView): Promise<void> {
-  if (on === view.date) {
-    const { day, log } = await dayNow(on);
-    const patch = secondPatch(view.session, day, log, choice.second);
+  const data = await loadData();
+  const patch = on === view.date ? pairPatch(on, view.session, data, withChoice(data, view.date, choice), choice.second) : {};
+  await atomic(['days', 'plan'], async () => {
     if (Object.keys(patch).length) await patchDay(on, patch);
-  }
-  await saveWeek(view.date, choice, choice.second ? `${choice.code} and ${choice.second}` : `Only ${choice.code}`);
+    await saveWeek(view.date, choice, choice.second ? `${choice.code} and ${choice.second}` : `Only ${choice.code}`);
+  });
   toast(choice.second && choice.code ? `${pairName(choice.code, choice.second)} set` : `Only ${choice.code} again`);
 }
 
@@ -174,11 +248,18 @@ export async function addPastSecond(date: ISODate, second: SessionCode, past: Da
   const own = { date, code, pos: past.pos, mods: past.session.mods, data };
   const first = day.exact ? (day.session ?? {}) : spelledOut(code === past.code ? past.session : serveSession(own), day);
   const both = serveSession({ ...own, extra: second, fit: { min: null, style: 'lifts' }, data: { ...data, days: new Map(data.days).set(date, { ...day, session: first, exact: true }) } });
-  const session = { ...first };
-  for (const e of both.exercises) if (codeOf(e.key) === second) session[e.key] = e.sets;
-  await patchDay(date, { session, exact: true, sessionCode: code, sessionCode2: second, before: { session: day.session, exact: day.exact, fit: day.fit } });
+  const mine = both.exercises.filter((e) => codeOf(e.key) === second);
+  // Sets of it that were ticked on the day are the record; with none, all of it was done.
+  const session = { ...(backInPlace(mine, { ...day, session: first }).session ?? first) };
+  if (!mine.some((e) => session[e.key] > 0)) for (const e of mine) session[e.key] = e.sets;
+  // The list of both: the first one's as it was, and the second's.
+  const { trained } = trainedAs({ ...both, exercises: [...wholeDay(past, data).exercises, ...mine] }, day);
   const week = startOfWeek(date) === startOfWeek(today) ? weekPair(date, second, today, data, PLAN_START) : null;
-  if (week) await saveWeek(today, week, `${week.code} and ${second}`);
+  await atomic(['days', 'weights', 'plan'], async () => {
+    await patchDay(date, { session, exact: true, sessionCode: code, sessionCode2: second, trained, before: { session: day.session, exact: day.exact, fit: day.fit, trained: day.trained } });
+    await fillWeights(date, withSets(mine.map((e) => ({ e, sets: session[e.key] ?? 0 })).filter((r) => r.sets > 0)), false);
+    if (week) await saveWeek(today, week, `${week.code} and ${second}`);
+  });
   toast(`${second} added`);
 }
 
@@ -186,7 +267,7 @@ export async function addPastSecond(date: ISODate, second: SessionCode, past: Da
 export async function removePastSecond(date: ISODate, today: ISODate): Promise<void> {
   const day = await db.days.get(date);
   if (!day?.before) return;
-  await patchDay(date, { session: day.before.session, exact: day.before.exact, fit: day.before.fit, sessionCode2: null, before: null });
+  await patchDay(date, { ...day.before, sessionCode2: null, before: null });
   const data = await loadData();
   const week = swapFor(startOfWeek(date), data)?.extra?.[date] ? weekPair(date, null, today, data, PLAN_START) : null;
   if (week) await saveWeek(today, week, `Only ${week.code}`);
@@ -194,7 +275,7 @@ export async function removePastSecond(date: ISODate, today: ISODate): Promise<v
 }
 
 export async function setTravel(date: ISODate, on: boolean): Promise<void> {
-  await patchDay(date, { travelMode: on });
+  await patchDay(date, (d) => ({ travelMode: on, ...replanned(d) }));
 }
 
 export async function pausePlan(date: ISODate, days: number): Promise<void> {
@@ -245,7 +326,7 @@ export async function undoWeekChange(weekStart: ISODate): Promise<void> {
     const day = before.days.get(d);
     const now = scheduledExtra(d, after);
     if (!day || day.sessionCode2 || now === second) continue;
-    const patch = secondPatch(computeDay(d, before, new Date(`${d}T08:00:00`)).session, day, loggedOn(d, before), now ?? undefined);
+    const patch = pairPatch(d, computeDay(d, before, new Date(`${d}T08:00:00`)).session, before, after, now ?? undefined);
     if (Object.keys(patch).length) await patchDay(d, patch);
   }
   toast('Last change undone');

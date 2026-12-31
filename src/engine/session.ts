@@ -127,6 +127,8 @@ export interface SessionPlan {
   code2?: SessionCode;
   /** Rough length in minutes, when the session was mixed or fitted to the day. */
   minutes?: number;
+  /** With two sessions: the ones an injury leaves nothing of today. */
+  empty?: SessionCode[];
   /** A circuit instead of the lifts. */
   circuit?: { work_s: number; rest_s: number; rounds: number };
 }

@@ -76,11 +76,18 @@ export async function remove<K extends DataTable>(table: K, id: string): Promise
   await touched();
 }
 
-export async function patchDay(date: ISODate, patch: Partial<DayRecord> | ((d: DayRecord) => Partial<DayRecord>)): Promise<DayRecord> {
-  const prev = (await db.days.get(date)) ?? { id: date, updatedAt: 0 };
-  const changes = typeof patch === 'function' ? patch(prev) : patch;
-  return put('days', { ...prev, ...changes, id: date, deleted: false });
-}
+/**
+ * Several reads and writes as one: nothing gets in between, and all of it is saved or none of it. Taps that arrive
+ * while the phone is busy would otherwise each start from the same old record, and the last one would win.
+ */
+export const atomic = <T>(tables: DataTable[], work: () => Promise<T>): Promise<T> => db.transaction('rw', [...tables, 'device'].map((t) => db.table(t)), work);
+
+export const patchDay = (date: ISODate, patch: Partial<DayRecord> | ((d: DayRecord) => Partial<DayRecord>)): Promise<DayRecord> =>
+  atomic(['days'], async () => {
+    const prev = (await db.days.get(date)) ?? { id: date, updatedAt: 0 };
+    const changes = typeof patch === 'function' ? patch(prev) : patch;
+    return put('days', { ...prev, ...changes, id: date, deleted: false });
+  });
 
 export async function setTask(date: ISODate, id: string, done: boolean): Promise<void> {
   await patchDay(date, (d) => ({ tasks: { ...(d.tasks ?? {}), [id]: done } }));

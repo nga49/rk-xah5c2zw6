@@ -4,9 +4,9 @@ import type { PlannedExercise } from '../../engine/session';
 import { unitsOf } from '../../engine/units';
 import type { ISODate } from '../../plan/types';
 import { Fold, Tick } from '../../ui/kit';
-import { saveRecord } from '../actions';
+import { tickWarmup } from '../actions';
 import type { WarmupSet } from '../model';
-import { rampCheck, suggestRamp, warmupFor, warmupId, WARMUP } from '../prevention';
+import { rampCheck, suggestRamp, warmupFor, WARMUP } from '../prevention';
 
 /** Warm-up ramp for a main lift on Train: suggested sets to tick, and a gentle warning if skipped. */
 export function WarmupRamp({ data, date, ex }: { data: Data; date: ISODate; ex: PlannedExercise }) {
@@ -18,10 +18,7 @@ export function WarmupRamp({ data, date, ex }: { data: Data; date: ISODate; ex: 
   if (!sets.length) return null;
   const started = (data.days.get(date)?.session?.[ex.key] ?? 0) > 0 || data.weights.some((w) => !w.deleted && w.date === date && w.exercise === ex.name);
   const check = rampCheck(saved, work, started);
-  const toggle = (i: number, on: boolean) => {
-    const next = sets.map((s, k) => (k === i ? { ...s, done: on } : s));
-    void saveRecord<'warmup'>({ id: warmupId(date, ex.name), kind: 'warmup', date, exercise: ex.name, workKg: work, sets: next });
-  };
+  const toggle = (i: number, on: boolean) => void tickWarmup(date, ex.name, work, sets, i, on);
   const doneN = sets.filter((s) => s.done).length;
   return (
     <Fold title={<span className="row" style={{ gap: 6 }}><Flame size={14} style={{ color: 'var(--ember)' }} /> Warm-up ramp {doneN ? `· ${doneN}/${sets.length}` : ''}</span>}>

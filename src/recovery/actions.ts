@@ -1,8 +1,11 @@
 // Writes for the recovery module. Typed so the module can only ever write its own tables.
 import { db } from '../db/db';
-import { newId, put, remove } from '../db/store';
-import type { Injury, InjuryCheckin, RecordKind, RecordOf, RecoveryRecord, SettingsRecord, WellnessCheckin } from './model';
+import { atomic, newId, put, remove } from '../db/store';
+import type { ISODate } from '../plan/types';
+import { proteinId } from './fuel';
+import type { Injury, InjuryCheckin, RecordKind, RecordOf, RecoveryRecord, SettingsRecord, WarmupSet, WellnessCheckin } from './model';
 import { SETTINGS_ID } from './model';
+import { warmupId } from './prevention';
 
 export type RecoveryTable = 'injuries' | 'injuryCheckins' | 'wellnessCheckins' | 'recoveryRecords';
 
@@ -36,6 +39,22 @@ export async function saveRecord<K extends RecordKind>(row: Draft<RecordOf<K>>):
 }
 
 export const deleteRecord = (id: string) => remove('recoveryRecords', id);
+
+/** Protein eaten, added to what is stored for the day: quick taps are all counted. */
+export const addProtein = (date: ISODate, grams: number): Promise<void> =>
+  atomic(['recoveryRecords'], async () => {
+    const row = await db.recoveryRecords.get(proteinId(date));
+    const eaten = row?.kind === 'protein' && !row.deleted ? row.grams : 0;
+    await saveRecord<'protein'>({ id: proteinId(date), kind: 'protein', date, grams: Math.max(0, eaten + grams) });
+  });
+
+/** One warm-up set ticked or unticked, on the ramp stored for this work weight, or on `ramp` when there is none yet. */
+export const tickWarmup = (date: ISODate, exercise: string, workKg: number, ramp: WarmupSet[], i: number, on: boolean): Promise<void> =>
+  atomic(['recoveryRecords'], async () => {
+    const row = await db.recoveryRecords.get(warmupId(date, exercise));
+    const sets = row?.kind === 'warmup' && !row.deleted && row.workKg === workKg ? row.sets : ramp;
+    await saveRecord<'warmup'>({ id: warmupId(date, exercise), kind: 'warmup', date, exercise, workKg, sets: sets.map((s, k) => (k === i ? { ...s, done: on } : s)) });
+  });
 
 // ---------------------------------------------------------------- local-only photos (never backed up)
 

@@ -8,12 +8,13 @@ import { exportFile, loadData, mergeFile, patchDay, put, saveProfile, setClock, 
 import { addDays } from '../src/engine/dates';
 import type { DayRecord } from '../src/engine/model';
 import { notDone, scheduledExtra, weekPair, type WeekChoice } from '../src/engine/schedule';
-import { computeDay } from '../src/engine/today';
+import { computeDay, wholeDay } from '../src/engine/today';
 import { PLAN_START } from '../src/plan';
+import { takesLoad } from '../src/plan/exercises';
 import type { SessionCode } from '../src/plan/types';
 import { doneWeek } from '../src/recovery/prevention';
 import { addSession, type MuscleCount } from '../src/recovery/volume';
-import { addPastSecond, chooseSecond, chooseTime, finishSession, logExercise, tickRounds, tickSet, undoWeekChange } from '../src/state/actions';
+import { addPastSecond, chooseSecond, chooseTime, finishSession, keepWeight, logExercise, tickRounds, tickSet, undoWeekChange } from '../src/state/actions';
 import { GOOD, profile } from './helpers';
 
 const MON = '2026-12-07';
@@ -60,8 +61,11 @@ async function busyWeek() {
   const sat = await at(SAT);
   await chooseSecond(SAT, weekPair(SAT, 'LEVIATHAN', SAT, sat.data, PLAN_START) as WeekChoice, sat.v);
   ({ v } = await at(SAT));
-  await tickSet(SAT, v.session.exercises[0].key, 2);
-  await logExercise(SAT, v.session.exercises[0], 42.5);
+  const [first, next] = v.session.exercises.filter((e) => takesLoad(e.equipment));
+  await tickSet(SAT, first.key, 2, first);
+  await logExercise(SAT, first, 42.5);
+  // A weight typed for an exercise still to do.
+  await keepWeight(SAT, next, 37.5);
 }
 
 describe('backup and restore', () => {
@@ -75,6 +79,11 @@ describe('backup and restore', () => {
     expect(days[WED]).toMatchObject({ exact: true, fit: { min: 30, style: 'lifts' } });
     expect(days[FRI]).toMatchObject({ exact: true, sessionCode: 'DRAUPNIR', sessionCode2: 'SPARTAN' });
     expect(days[FRI].before).toBeTruthy();
+    // The list each day was finished with, what a set ticked so far stands for, and a weight typed before its sets.
+    for (const d of [MON, TUE, WED, FRI]) expect(days[d].trained, d).toMatchObject({ type: 'Full', rows: expect.arrayContaining([expect.objectContaining({ key: expect.any(String), name: expect.any(String), sets: expect.any(Number) })]) });
+    expect(days[SAT].trained?.type).toBeUndefined();
+    expect(days[SAT].trained?.rows).toHaveLength(1);
+    expect(Object.values(days[SAT].typed ?? {})).toContain(37.5);
     expect(before.plan.some((e) => e.kind === 'swap' && e.extra?.[SAT] === 'LEVIATHAN')).toBe(true);
     const shown = await loadData();
     // As it travels: text, written and read again.
@@ -88,6 +97,7 @@ describe('backup and restore', () => {
     for (let i = 0; i < 7; i++) {
       const d = addDays(MON, i);
       expect(view(d, restored).session, d).toEqual(view(d, shown).session);
+      expect(wholeDay(view(d, restored), restored), d).toEqual(wholeDay(view(d, shown), shown));
     }
     expect(doneWeek(MON, restored)).toEqual(doneWeek(MON, shown));
     expect(scheduledExtra(SAT, restored)).toBe('LEVIATHAN');

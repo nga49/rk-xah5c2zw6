@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Minus, Pause, Plane, Plus, Shuffle, Undo2 } from 'lucide-react';
 import type { ScreenProps } from '../App';
 import { addDays, diffDays, formatShort, startOfWeek, weekday, weekdayName, weekdayShort } from '../engine/dates';
@@ -8,16 +8,17 @@ import { isEarlier, serveSession } from '../engine/compose';
 import type { Data, Feel, Mark } from '../engine/model';
 import { live } from '../engine/model';
 import { getPosition, pausesOf } from '../engine/position';
-import { blankRows, byTicks, loggedOn } from '../engine/record';
-import { codesDone, dayFinished, doneThisWeek, pairName, scheduledCode, scheduledExtra, skippedThisWeek, todayChoices, withChoice, type WeekChoice } from '../engine/schedule';
+import { blankRows, byTicks, countedSessions, doneRows, loggedOn } from '../engine/record';
+import { codesDone, dayFinished, doneThisWeek, pairName, scheduledCode, sessionsOn, skippedThisWeek, todayChoices, withChoice, type WeekChoice } from '../engine/schedule';
 import { dayTemplate, modsForType, type PlannedExercise, type SessionPlan } from '../engine/session';
-import type { DayView } from '../engine/today';
+import { wholeDay, type DayView } from '../engine/today';
+import { hasSessions } from '../engine/trained';
 import { BLOCKS, HEAVY_SESSIONS, LIFTS, PHASE_LABEL, PHASE_TONE, PLAN_START, SESSION_TONE, TPL_LABEL, TPL_TONE } from '../plan';
 import { BACK_RESET, MOBILITY_DAILY } from '../plan/content';
 import { takesLoad } from '../plan/exercises';
 import type { ISODate, LiftKey, SessionCode } from '../plan/types';
-import { applyAction, chooseSecond, chooseSession, finishSession, logCardio, logExercise, markExercise, pausePlan, reopenSession, resumePlan, setMobility, setTravel, tickSet, undoWeekChange, unlogExercise } from '../state/actions';
-import { go, startRest, stopRest } from '../state/hooks';
+import { addMobility, applyAction, chooseSecond, chooseSession, finishSession, keepWeight, logCardio, markExercise, pausePlan, reopenSession, resumePlan, setTravel, tickExercise, undoWeekChange } from '../state/actions';
+import { go, startRest, stopRest, useOnLeave, useSaveSoon } from '../state/hooks';
 import { Card, Chip, Fold, NumInput, Seg, Sheet, SectionTitle, Tick, Toggle, Why, cx } from '../ui/kit';
 import { CatchUpCard, DayOptions, doseText, loggingNote, Rounds, SecondSheet, TimeSheet, useCatchUp } from './flex';
 import { DecisionBadge, InsightCard } from './parts';
@@ -150,7 +151,7 @@ function SessionCard({ view, data }: { view: DayView; data: Data }) {
   const finished = dayFinished(day, s.code2);
   // A finished day written down set by set is a record: Reopen changes it.
   const locked = finished && !!day?.exact;
-  const row = (ex: PlannedExercise) => <ExerciseRow key={`${ex.key}:${data.profile?.units ?? 'kg'}`} ex={ex} date={view.date} data={data} locked={locked} />;
+  const row = (ex: PlannedExercise) => <ExerciseRow key={`${view.date}:${ex.key}:${data.profile?.units ?? 'kg'}`} ex={ex} date={view.date} data={data} locked={locked} />;
   const earlier = s.exercises.filter(isEarlier);
   return (
     <section className="section" aria-label="Today's session" style={{ marginTop: 6 }}>
@@ -192,40 +193,99 @@ function SessionCard({ view, data }: { view: DayView; data: Data }) {
             </div>
           )}
           {!finished && (
-            <button className="btn primary block" style={day?.sessionDone ? { marginTop: 10 } : undefined} onClick={() => setFinishing(true)}>
+            <button className="btn primary block" style={day?.sessionDone ? { marginTop: 10 } : undefined} onClick={() => {
+              // A weight still being typed is saved first.
+              (document.activeElement as HTMLElement | null)?.blur();
+              setFinishing(true);
+            }}>
               <Check size={18} /> {day?.sessionDone ? `Finish ${s.code2}` : 'Finish session'}
             </button>
           )}
-          <div className="tiny muted center" style={{ marginTop: 8 }}>{locked ? 'Saved set by set. Reopen to change it.' : loggingNote(s)}</div>
+          <div className="tiny muted center" style={{ marginTop: 8 }}>{locked ? 'Saved set by set. Weights can still be changed; Reopen to change the sets.' : loggingNote(s)}</div>
         </div>
       </Card>
-      <FeedbackSheet key={byTicks(s) ? `own:${!!day?.sessionDone}` : 'plan'} open={finishing} onClose={() => setFinishing(false)} plan={s} view={view} data={data} />
+      <FeedbackSheet key={`${view.date}:${byTicks(s) ? !!day?.sessionDone : 'plan'}`} open={finishing} onClose={() => setFinishing(false)} plan={s} view={view} data={data} />
     </section>
   );
 }
 
-const loggedToday = (name: string, date: ISODate, data: Data) => live(data.weights).find((w) => w.date === date && w.exercise === name && !w.assumed);
+/** A day gone, exercise by exercise: the sets done and the weights used. Every change is saved as it is made. */
+export function PastSets({ view, data }: { view: DayView; data: Data }) {
+  const plan = useMemo(() => wholeDay(view, data), [view, data]);
+  const units = data.profile?.units ?? 'kg';
+  return (
+    <Card className="flat">
+      <div className="ex" style={{ paddingBlock: 6 }}>
+        <Fold title={<span className="small">Sets and weights <span className="muted">· {plan.exercises.length} exercises</span></span>}>
+          <div className="small muted" style={{ paddingBottom: 12 }}>Something missing or wrong? Tap the sets you did and type the weight you used. It is saved straight away.</div>
+          <div style={{ margin: '0 -16px' }}>
+            {plan.exercises.map((ex) => <ExerciseRow key={`${view.date}:${ex.key}:${units}`} ex={ex} date={view.date} data={data} past />)}
+          </div>
+        </Fold>
+      </div>
+    </Card>
+  );
+}
+
+/** The weight stored for an exercise on a date, the newest edit first. `assumed` ones were filled in at Finish. */
+const weightOn = (name: string, date: ISODate, data: Data) => live(data.weights).filter((w) => w.date === date && w.exercise === name).sort((a, b) => b.updatedAt - a.updatedAt)[0];
 const isDone = (ex: PlannedExercise, date: ISODate, data: Data) => {
-  if (loggedToday(ex.name, date, data)) return true;
-  return (data.days.get(date)?.session?.[ex.key] ?? 0) >= ex.sets;
+  const w = weightOn(ex.name, date, data);
+  return (!!w && !w.assumed) || (data.days.get(date)?.session?.[ex.key] ?? 0) >= ex.sets;
 };
 
-function ExerciseRow({ ex, date, data, locked }: { ex: PlannedExercise; date: ISODate; data: Data; locked?: boolean }) {
-  const logged = loggedToday(ex.name, date, data);
-  const setsDone = data.days.get(date)?.session?.[ex.key] ?? 0;
+/** `locked`: a finished day written down set by set. `past`: a day gone, put right afterwards; only what was done is shown. */
+function ExerciseRow({ ex, date, data, locked, past }: { ex: PlannedExercise; date: ISODate; data: Data; locked?: boolean; past?: boolean }) {
+  const day = data.days.get(date);
+  const weight = weightOn(ex.name, date, data);
+  const logged = weight && !weight.assumed ? weight : undefined;
+  // Ticked as a whole, without its sets: all of them were done. So are the exercises left blank on a day finished the usual way.
+  const setsDone = day?.session?.[ex.key] ?? (logged || (past && day?.sessionDone && !day.exact) ? ex.sets : 0);
   const hasLoad = takesLoad(ex.equipment) && ex.role !== 'test';
   // The field shows the chosen unit; logs are stored in kg.
   const u = unitsOf(data.profile);
   const step = u.step(ex.equipment);
   const suggested = ex.load?.kg != null ? u.show(ex.load.kg) : undefined;
-  const [shown, setShown] = useState<number | undefined>(logged ? u.show(logged.kg) : suggested);
+  /** What was used or typed on this day, in kg. Without either the field holds the suggestion, or nothing on a day gone. */
+  const kept = logged?.kg ?? day?.typed?.[ex.name] ?? weight?.kg;
+  const stored = kept != null ? u.show(kept) : past ? undefined : suggested;
+  /** What is being typed, until it is saved: null when nothing is, undefined while the field is empty. */
+  const [typing, setTyping] = useState<number | null | undefined>(null);
+  const shown = typing === null ? stored : typing;
+  useEffect(() => {
+    if (typing != null && typing === stored) setTyping(null);
+  }, [typing, stored]);
+  /** The weight from before this edit, to go back to when the field is left empty; and whether part of the edit was saved. */
+  const before = useRef<{ kg?: number; saved: boolean }>({ saved: false });
+  const save = useSaveSoon((v: number) => {
+    before.current.saved = true;
+    void keepWeight(date, ex, u.fromDisplay(v));
+  });
+  const type = (v: number | undefined) => {
+    setTyping(v);
+    if (v == null) save.drop();
+    else save.soon(v);
+  };
+  const leave = () => {
+    save.flush();
+    if (typing !== undefined) return;
+    setTyping(null);
+    if (before.current.saved) void keepWeight(date, ex, before.current.kg);
+  };
+  useOnLeave(leave);
+  const stepBy = (by: number) => {
+    // On a day gone with no weight yet, the first tap fills in what the plan suggested.
+    type(shown == null && past && suggested != null ? suggested : Math.max(0, Math.round(((shown ?? suggested ?? 0) + by) * 100) / 100));
+    save.flush();
+  };
   const done = !!logged || setsDone >= ex.sets;
   const tone = ex.role === 'test' ? 'ember' : ex.role === 'finisher' ? 'gold' : undefined;
 
+  const setSets = (n: number) => void tickExercise(date, ex, n, hasLoad && shown != null ? u.fromDisplay(shown) : undefined);
   const tickSetAt = (i: number) => {
     const next = setsDone > i ? i : i + 1;
-    void tickSet(date, ex.key, next);
-    if (next > setsDone) {
+    setSets(next);
+    if (next > setsDone && !past) {
       // First half of a pair: straight to its partner. Second half: rest, then back. Sets left over are done alone.
       const p = ex.pair;
       const lead = p?.tag.endsWith('1');
@@ -233,64 +293,59 @@ function ExerciseRow({ ex, date, data, locked }: { ex: PlannedExercise; date: IS
       else if (p && !lead && next < p.sets) startRest(ex.rest_s, `Then ${p.with}`);
       else if (next < ex.sets) startRest(p?.alone_s ?? ex.rest_s, `${ex.name} · set ${next} of ${ex.sets}`);
     }
-    if (next >= ex.sets && hasLoad && !logged && shown != null) void logExercise(date, ex, u.fromDisplay(shown));
-  };
-  const tickExercise = (on: boolean) => {
-    if (hasLoad && (shown != null || logged)) {
-      if (on && shown != null) void logExercise(date, ex, u.fromDisplay(shown));
-      else if (!on) void unlogExercise(date, ex.name);
-    } else void tickSet(date, ex.key, on ? ex.sets : 0);
   };
   const mark = (m: Mark) => void markExercise(date, ex.name, logged?.mark === m ? null : m);
 
   return (
     <div className={cx('ex', done && 'done', tone && `t-${tone}`)}>
       <div className="row" style={{ alignItems: 'flex-start' }}>
-        <Tick on={done} label={`${ex.name} done`} tone={tone ?? 'moss'} onChange={tickExercise} disabled={locked} />
+        <Tick on={done} label={`${ex.name} done`} tone={tone ?? 'moss'} onChange={(on) => setSets(on ? ex.sets : 0)} disabled={locked} />
         <div className="grow">
           <div className="name">{ex.name}</div>
           {ex.originalName !== ex.name && <div className="orig">Garmin: {ex.originalName}</div>}
         </div>
         <div>
           <div className="dose">{doseText(ex)}</div>
-          <div className="rest">{ex.rest_s ? `Rest ${restText(ex.rest_s)}` : ex.restNote ?? ''}</div>
+          {!past && <div className="rest">{ex.rest_s ? `Rest ${restText(ex.rest_s)}` : ex.restNote ?? ''}</div>}
         </div>
       </div>
-      {ex.pair && <div className="small"><span className="muted">{ex.pair.tag} · alternate with</span> {ex.pair.with}</div>}
-      <div className="chips">
-        {ex.role !== 'test' && ex.role !== 'finisher' && <Chip tone="ember">RIR {ex.rir}</Chip>}
-        {ex.loadNote && <Chip plain>{ex.loadNote}</Chip>}
-        {ex.role === 'finisher' && <Chip tone="gold">Finisher</Chip>}
-        {ex.conditional && <Chip tone="gold">{ex.conditional}</Chip>}
-        {ex.changes.map((c) => <Chip key={c} tone="frost">{c}</Chip>)}
-      </div>
-      {ex.note && <div className="small muted">{ex.note}</div>}
-      {(hasLoad || ex.load?.kg != null) && (
+      {!past && ex.pair && <div className="small"><span className="muted">{ex.pair.tag} · alternate with</span> {ex.pair.with}</div>}
+      {!past && (
+        <div className="chips">
+          {ex.role !== 'test' && ex.role !== 'finisher' && <Chip tone="ember">RIR {ex.rir}</Chip>}
+          {ex.loadNote && <Chip plain>{ex.loadNote}</Chip>}
+          {ex.role === 'finisher' && <Chip tone="gold">Finisher</Chip>}
+          {ex.conditional && <Chip tone="gold">{ex.conditional}</Chip>}
+          {ex.changes.map((c) => <Chip key={c} tone="frost">{c}</Chip>)}
+        </div>
+      )}
+      {!past && ex.note && <div className="small muted">{ex.note}</div>}
+      {(hasLoad || (!past && ex.load?.kg != null)) && (
         <div className="loadrow">
-          {hasLoad && !locked && (
+          {hasLoad && (
             <div className="kg">
-              <button aria-label="Lighter" onClick={() => setShown(Math.max(0, Math.round(((shown ?? suggested ?? 0) - step) * 100) / 100))}>
+              <button aria-label="Lighter" onClick={() => stepBy(-step)}>
                 <Minus size={18} />
               </button>
-              <NumInput value={shown} onChange={setShown} label={`${ex.name} weight`} placeholder={u.label} />
-              <button aria-label="Heavier" onClick={() => setShown(Math.round(((shown ?? suggested ?? 0) + step) * 100) / 100)}>
+              <NumInput value={shown} onChange={type} onFocus={() => { before.current = { kg: kept, saved: false }; }} onBlur={leave} label={`${ex.name} weight`} placeholder={u.label} />
+              <button aria-label="Heavier" onClick={() => stepBy(step)}>
                 <Plus size={18} />
               </button>
             </div>
           )}
-          {!locked && <span className="tiny muted">{ex.load?.added ? `${u.label} added` : u.label}</span>}
-          {(!hasLoad || locked) && (logged ?? ex.load)?.kg != null && <span className="num">{u.w((logged ?? ex.load)?.kg as number)}</span>}
-          {ex.load?.badgeText && (
+          <span className="tiny muted">{ex.load?.added ? `${u.label} added` : u.label}</span>
+          {!hasLoad && ex.load?.kg != null && <span className="num">{u.w(ex.load.kg)}</span>}
+          {!past && ex.load?.badgeText && (
             <Chip tone={ex.load.badge === 'up' ? 'moss' : ex.load.badge === 'down' ? 'ember' : 'gold'} title={ex.load.badgeReason}>
               {ex.load.badgeText}
             </Chip>
           )}
-          {ex.load?.badge === 'hold' && !ex.load.badgeText && <Chip tone="gold">Hold</Chip>}
-          {ex.load?.badgeReason && <span className="tiny muted">{ex.load.badgeReason}</span>}
+          {!past && ex.load?.badge === 'hold' && !ex.load.badgeText && <Chip tone="gold">Hold</Chip>}
+          {!past && ex.load?.badgeReason && <span className="tiny muted">{ex.load.badgeReason}</span>}
         </div>
       )}
-      {ex.load && ex.load.why.length > 0 && <Why lines={ex.load.why} label="Why this load?" />}
-      <RecoveryTrainSlot data={data} date={date} ex={ex} />
+      {!past && ex.load && ex.load.why.length > 0 && <Why lines={ex.load.why} label="Why this load?" />}
+      {!past && <RecoveryTrainSlot data={data} date={date} ex={ex} />}
       {ex.sets > 1 && !locked && (
         <div className="sets" role="group" aria-label="Sets">
           {Array.from({ length: ex.sets }, (_, i) => (
@@ -321,15 +376,26 @@ const FEELS: { value: Feel; label: string }[] = [
 ];
 
 function FeedbackSheet({ open, onClose, plan, view, data }: { open: boolean; onClose: () => void; plan: SessionPlan; view: DayView; data: Data }) {
-  const [rpe, setRpe] = useState<number | undefined>();
-  const [lifts, setLifts] = useState<Partial<Record<LiftKey, Feel>>>({});
+  const day = data.days.get(view.date);
+  // After a Reopen the answers given before are still there.
+  const [rpe, setRpe] = useState<number | undefined>(day?.feedback?.rpe);
+  const [lifts, setLifts] = useState<Partial<Record<LiftKey, Feel>>>(day?.feedback?.lifts ?? {});
   // Two sessions or a short one: only some exercises ticked, so ask about the others instead of guessing.
   const [rest, setRest] = useState<'did' | 'skipped' | undefined>();
-  const day = data.days.get(view.date);
-  const blank = byTicks(plan) ? blankRows(plan, day, loggedOn(view.date, data)) : [];
+  /** Which of two sessions count, when it is said by hand. */
+  const [count, setCount] = useState<'both' | SessionCode | undefined>();
+  const log = loggedOn(view.date, data);
+  const blank = byTicks(plan) ? blankRows(plan, day, log) : [];
   // Nothing ticked all day, or nothing of the second session: all of it counts, as on any other day.
   const none = blank.length > 0 && blank.length === plan.exercises.filter((e) => e.role !== 'test' && !(day?.sessionDone && isEarlier(e))).length;
   const ask = blank.length > 0 && !none;
+  const both = [plan.code, plan.code2].filter((c): c is SessionCode => !!c);
+  // With the first one finished before, this button finishes the other one.
+  const trained = day?.sessionDone ? both : countedSessions(plan, day, doneRows(plan, day, log, !ask || rest === 'did'));
+  const did = count === 'both' ? both : count ? [count] : trained;
+  const still = both.find((c) => !did.includes(c));
+  // Asked when one of the two may stay open: exercises were skipped, or nothing of it was on the list.
+  const askCount = both.length > 1 && !day?.sessionDone && (ask ? rest === 'skipped' : trained.length < both.length);
   return (
     <Sheet open={open} title="How was it?" onClose={onClose}>
       <div className="stack">
@@ -340,7 +406,14 @@ function FeedbackSheet({ open, onClose, plan, view, data }: { open: boolean; onC
             <Seg label="Exercises not ticked" tone="moss" value={rest} onChange={setRest} options={[{ value: 'did', label: 'Did them' }, { value: 'skipped', label: 'Skipped them' }]} />
           </div>
         )}
-        {none && <div className="small muted">Nothing ticked: all of it counts as done, at the suggested weights.</div>}
+        {askCount && (
+          <div>
+            <div className="label" style={{ marginBottom: 6 }}>Counts as done</div>
+            <Seg label="Sessions that count as done" tone="moss" value={still ? did[0] : 'both'} onChange={setCount} options={[{ value: 'both', label: 'Both' }, ...both.map((c) => ({ value: c, label: c, aria: `Only ${c}` }))]} />
+            {still && <div className="tiny muted" style={{ marginTop: 6 }}>{still} stays open: finish it later today or on another day.</div>}
+          </div>
+        )}
+        {none && <div className="small muted">Nothing ticked: all of it counts as done, at the weights shown.</div>}
         <div>
           <div className="label" style={{ marginBottom: 6 }}>Session effort · RPE</div>
           <Seg label="Session RPE, 1 to 10" tone={rpe != null && rpe >= 9 ? 'ember' : 'frost'} wrap value={rpe} onChange={setRpe} options={Array.from({ length: 10 }, (_, i) => ({ value: i + 1, label: i + 1 }))} />
@@ -355,7 +428,7 @@ function FeedbackSheet({ open, onClose, plan, view, data }: { open: boolean; onC
           className="btn primary block"
           disabled={ask && !rest}
           onClick={async () => {
-            await finishSession(view.date, plan, view, rpe, lifts, !ask || rest === 'did');
+            await finishSession(view.date, plan, view, rpe, lifts, !ask || rest === 'did', did);
             if (byTicks(plan)) stopRest();
             onClose();
           }}
@@ -399,7 +472,7 @@ function CardioMobility({ view, data }: { view: DayView; data: Data }) {
             <div style={{ fontWeight: 700 }}>{routine.title} · {routine.minutes} min</div>
             {warning && <div className="tiny" style={{ color: 'var(--gold)' }}>{warning}</div>}
           </div>
-          <button className="btn small" onClick={() => void setMobility(view.date, (day?.mobilityMin ?? 0) + routine.minutes)}>
+          <button className="btn small" onClick={() => void addMobility(view.date, routine.minutes)}>
             <Check size={14} /> {day?.mobilityMin ?? 0} min
           </button>
         </div>
@@ -445,10 +518,11 @@ function RestOfWeek({ view, data, onPick, onSecond }: { view: DayView; data: Dat
       const pos = getPosition(d, data.plan);
       const rec = data.days.get(d);
       const done = !!rec?.sessionDone;
-      const planned = pos.status === 'active' ? scheduledCode(d, data) : null;
+      const held = hasSessions(pos, rec);
+      const planned = held ? scheduledCode(d, data) : null;
       // A day already trained shows what was done there; a past day not trained says where its session went.
       const code = done ? (rec?.sessionCode ?? planned) : planned;
-      const extra = pos.status !== 'active' ? null : done ? (rec?.sessionCode2 ?? scheduledExtra(d, data)) : scheduledExtra(d, data);
+      const extra = held ? sessionsOn(d, data).extra : null;
       const plan = code ? serveSession({ date: d, code, extra, fit: rec?.fit, asOf: view.date, pos, mods: modsForType('Full'), data }) : null;
       const did = codesDone(d, data);
       const left = [code, extra].filter((c): c is SessionCode => !!c && !did.includes(c));

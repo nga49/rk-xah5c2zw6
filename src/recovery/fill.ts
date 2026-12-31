@@ -7,6 +7,7 @@ import type { Data } from '../engine/model';
 import { getPosition } from '../engine/position';
 import { isCatchUp, scheduledCode, scheduledExtra } from '../engine/schedule';
 import { modsForType, type BuildInput, type PlannedExercise, type SessionPlan } from '../engine/session';
+import { hasSessions } from '../engine/trained';
 import { equipmentFor } from '../plan/exercises';
 import type { ISODate, LiftKey } from '../plan/types';
 import { kitOk, TRAVEL_KIT, filterSession, preBuild, type KitSet } from './adapt';
@@ -83,7 +84,7 @@ function buildWeek(monday: ISODate, data: Data, core: Core): WeekPlan {
   for (let i = 0; i < 7; i++) {
     const date = addDays(monday, i);
     const pos = getPosition(date, data.plan);
-    const code = pos.status === 'active' ? scheduledCode(date, data) : null;
+    const code = hasSessions(pos, data.days.get(date)) ? scheduledCode(date, data) : null;
     const ctx = constraintsOn(date, data);
     if (!code) {
       days.push({ date, ctx, original: null, adapted: null, removed: 0, kit: null });

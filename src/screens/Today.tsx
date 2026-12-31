@@ -14,11 +14,12 @@ import { computeDay, type DayView } from '../engine/today';
 import { unitsOf } from '../engine/units';
 import { DAILY_CODE, PHASE_LABEL, PHASE_TONE, PLAN_START, SEASONS, TPL_LABEL, TPL_TONE } from '../plan';
 import type { ISODate, SessionCode } from '../plan/types';
-import { addPastSecond, dismiss, logBodyToday, logCardio, markFittedDone, markSessionDone, removePastSecond, reopenSession, setMobility, setSteps, syncReadiness, toggleCode, toggleTask } from '../state/actions';
+import { addMobility, addPastSecond, dismiss, logBodyToday, logCardio, markFittedDone, markSessionDone, removePastSecond, reopenSession, setSteps, syncReadiness, toggleCode, toggleTask } from '../state/actions';
 import { go } from '../state/hooks';
 import { Card, Chip, Fold, NumInput, Ring, Runes, SectionTitle, Tick, cx } from '../ui/kit';
 import { CatchUpCard } from './flex';
 import { CheckinCard, CheckinForm, InsightCard } from './parts';
+import { PastSets } from './Train';
 import { RecoveryTodaySlot } from '../recovery/ui/slots';
 
 export function Today({ data, view, route, backupOld }: ScreenProps & { backupOld: boolean }) {
@@ -217,7 +218,7 @@ function MobilityInline({ date, value, target }: { date: ISODate; value?: number
   return (
     <div className="inline">
       <span className="num small" style={{ minWidth: 34, textAlign: 'right' }}>{value ?? 0}′</span>
-      <button className="btn small" aria-label={`Add ${target} minutes of mobility`} onClick={() => void setMobility(date, (value ?? 0) + target)}>
+      <button className="btn small" aria-label={`Add ${target} minutes of mobility`} onClick={() => void addMobility(date, target)}>
         <Plus size={14} /> {target}
       </button>
     </div>
@@ -357,6 +358,7 @@ function PastDay({ data, date, today }: { data: Data; date: ISODate; today: ISOD
             {training.map((t) => (t.id === 'session' ? <PastSession key={t.id} task={t} view={v} data={data} today={today} /> : <TaskRow key={t.id} task={t} date={date} data={data} />))}
           </div>
         </Card>
+        {v.session.code && !v.session.mods.recovery && data.days.get(date)?.sessionDone && <PastSets view={v} data={data} />}
       </section>
 
       {v.tasks.mind.length > 0 && (
@@ -416,7 +418,7 @@ function PastSession({ task, view, data, today }: { task: Task; view: DayView; d
   const onTick = async (on: boolean) => {
     if (!code) await toggleTask(date, 'session', on);
     else if (on && both.length > 1) setAsking(true);
-    else if (on) await (own ? markFittedDone(date, session, both) : markSessionDone(date, code));
+    else if (on) await (own ? markFittedDone(date, session, both) : markSessionDone(date, code, session));
     else {
       if (day?.before) await removePastSecond(date, today);
       await reopenSession(date);

@@ -7,6 +7,7 @@ import type { Data, DayRecord } from './model';
 import { live } from './model';
 import { keptKey } from './named';
 import type { PlannedExercise, SessionPlan } from './session';
+import { trainedAs } from './trained';
 
 /** Two sessions, a shortened one or a circuit: what was done is written down set by set. */
 export const byTicks = (plan: SessionPlan): boolean => !!plan.code2 || plan.minutes != null;
@@ -28,6 +29,9 @@ export interface DoneRow {
   e: PlannedExercise;
   sets: number;
 }
+
+/** Whether an exercise is done on a day as it stands: all its sets are ticked, or a finished session counts some. */
+export const isCounted = (day: DayRecord, e: PlannedExercise): boolean => (day.session?.[e.key] ?? 0) >= e.sets || (!!day.sessionDone && performedSets(day, e) > 0);
 
 /** Sets done for a row so far: its ticks, or all of them once its weight or its test was logged. */
 function soFar(e: PlannedExercise, day: DayRecord | undefined, log: LoggedOn): number {
@@ -95,20 +99,54 @@ export function rowsAfterwards(plan: SessionPlan, day: DayRecord | undefined, lo
   return doneRows(plan, day, log, true).filter(({ e }) => some.has(e) || inFull(e));
 }
 
-/** A session of two counts as done from half of its sets. */
-export const DONE_SHARE = 0.5;
+/** The sessions of a day's list: one, or two back to back. */
+const codesOf = (plan: SessionPlan): SessionCode[] => [plan.code, plan.code2].filter((c): c is SessionCode => !!c);
+const doneBefore = (day: DayRecord | undefined) => (day?.sessionDone ? [day.sessionCode, day.sessionCode2] : []);
 
-/** What finishing stores: the sets, and which of the day's sessions count as done (`did`: said outright, for a day gone). */
-export function finishedRecord(plan: SessionPlan, day: DayRecord | undefined, rows: DoneRow[], did: SessionCode[] = []): Pick<DayRecord, 'session' | 'sessionCode' | 'sessionCode2' | 'exact'> {
-  const share = (c: SessionCode) => {
-    const all = plan.exercises.filter((e) => e.role !== 'test' && codeOf(e.key) === c).reduce((n, e) => n + e.sets, 0);
-    const mine = rows.filter(({ e }) => e.role !== 'test' && codeOf(e.key) === c).reduce((n, r) => n + r.sets, 0);
-    return all ? mine / all : 0;
-  };
-  const before = day?.sessionDone ? [day.sessionCode, day.sessionCode2] : [];
-  const codes = [plan.code, plan.code2].filter((c): c is SessionCode => !!c);
-  let done = codes.length > 1 ? codes.filter((c) => before.includes(c) || did.includes(c) || (!did.length && share(c) >= DONE_SHARE)) : codes;
-  // Too little of either: the one trained most is the day's session.
-  if (!done.length) done = [codes.reduce((a, b) => (share(b) > share(a) ? b : a))];
-  return { session: written(day, rows), sessionCode: done[0] ?? null, sessionCode2: done[1] ?? null, exact: true };
+/**
+ * Which of the day's sessions finishing counts as done: every one with something done of it, however little. Only one
+ * with nothing done, skipped from the first exercise to the last or left out for time, is still to do. One that an
+ * injury leaves nothing of goes with the other, as it does on a day of its own. A rep-max test belongs to the day's
+ * own session.
+ */
+export function countedSessions(plan: SessionPlan, day: DayRecord | undefined, rows: DoneRow[]): SessionCode[] {
+  const codes = codesOf(plan);
+  if (codes.length < 2) return codes;
+  const started = new Set([...doneBefore(day), ...rows.map(({ e }) => (e.role === 'test' ? plan.code : codeOf(e.key)))]);
+  const empty = plan.empty ?? [];
+  const real = codes.filter((c) => !empty.includes(c));
+  const done = real.some((c) => started.has(c)) ? real.filter((c) => started.has(c)) : real.slice(0, 1);
+  return codes.filter((c) => done.includes(c) || empty.includes(c));
+}
+
+/** What finishing stores: the sets, the list they were done from, and which of the day's sessions count as done. `did`: said outright. */
+export function finishedRecord(plan: SessionPlan, day: DayRecord | undefined, rows: DoneRow[], did: SessionCode[] = countedSessions(plan, day, rows)): Pick<DayRecord, 'session' | 'sessionCode' | 'sessionCode2' | 'exact' | 'trained'> {
+  const codes = codesOf(plan);
+  const before = doneBefore(day);
+  const done = codes.length > 1 ? codes.filter((c) => before.includes(c) || did.includes(c)) : codes;
+  return { session: written(day, rows), sessionCode: done[0] ?? codes[0] ?? null, sessionCode2: done[1] ?? null, exact: true, ...trainedAs(plan, day) };
+}
+
+/**
+ * Sets kept by exercise name go back to a row of the day's list with that name: the session they came from is there
+ * again (its own key was left at 0), or the session that stays has the same exercise (`left`: names just kept). Done
+ * once, so listed once and counted once. Goal sets stay by name.
+ */
+export function backInPlace(list: PlannedExercise[], day: DayRecord, left: string[] = []): Partial<DayRecord> {
+  const session = { ...(day.session ?? {}) };
+  const had = { ...(day.fit?.had ?? {}) };
+  let moved = false;
+  for (const e of list) {
+    const kept = keptKey(e.name);
+    if (!codeOf(e.key) || !session[kept] || session[e.key] > 0 || !(session[e.key] === 0 || left.includes(e.name))) continue;
+    session[e.key] = session[kept];
+    delete session[kept];
+    if (had[kept]) {
+      had[e.key] = had[kept];
+      delete had[kept];
+    }
+    moved = true;
+  }
+  if (!moved) return {};
+  return { session, ...(day.fit?.had ? { fit: { ...day.fit, had } } : {}) };
 }

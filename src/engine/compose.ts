@@ -24,10 +24,13 @@ import { tagsFor } from '../recovery/tags';
 import { musclesOf, performedSets, type GoalMuscle } from '../recovery/volume';
 import { circuitPlan, noCircuit } from './circuit';
 import { live, type Fit } from './model';
-import { keptKey, namedRows } from './named';
+import { codeOf, keptKey, namedRows } from './named';
 import { weekNeed, worth, type Got, type Need } from './need';
 import { dayFinished, pairName } from './schedule';
-import { buildSession, type BuildInput, type PlannedExercise, type SessionPlan } from './session';
+import { buildSession, buildSessionCore, type BuildInput, type PlannedExercise, type SessionPlan } from './session';
+import { asTicked, keptRows, listOf, modsThen, ownList, reopened, withLost } from './trained';
+
+export { codeOf };
 
 /** Seconds and minutes for the rough session length. HEURISTIC: round gym numbers, with 10% for real life. */
 export const PACE = { rep_s: 3.5, setup_s: 60, setupSecond_s: 45, ramp_s: 240, rampNext_s: 150, rampLight_s: 90, switch_s: 15, pairRest_s: 60, warmup_s: 120, test_s: 480, slack: 1.1, source: 'Coaching heuristic', evidence: 'heuristic' } as const;
@@ -51,13 +54,14 @@ const EARLIER = 'Done earlier';
 /** A row already done when a second session or a shorter time was chosen: listed, and it takes none of the time left. */
 export const isEarlier = (e: PlannedExercise) => e.changes.includes(EARLIER);
 
+/** A day that says stop: recovery, rest, or a warning sign. */
+const stops = (p: SessionPlan) => !p.code || p.mods.recovery || p.mods.rest;
+
 const isTest = (e: PlannedExercise) => e.role === 'test';
 const isRx = (e: PlannedExercise) => e.key.startsWith('RX:');
 const isRehab = (e: PlannedExercise) => e.key.startsWith('REHAB:');
 /** The template's finishers, and the sled that closes the leg day under its own note. */
 const isFinisher = (e: PlannedExercise) => e.role === 'finisher' || !!e.note?.startsWith('Finisher');
-/** The session a row belongs to, from its key (easier versions keep it: REC:VALHALLA:0). */
-export const codeOf = (key: string): SessionCode | null => (WEEKDAY_SESSIONS.find((c) => c && key.split(':').includes(c)) as SessionCode | undefined) ?? null;
 /** The lifts that carry strength, on the heavy days: press, bench, pull-up, squat and the shrug behind the yoke. */
 const isHeavyLift = (e: PlannedExercise) => e.role === 'main' && !!e.lift && (!!LIFTS[e.lift].slot || e.lift === 'shrug') && HEAVY_SESSIONS.includes(codeOf(e.key) as SessionCode);
 
@@ -430,25 +434,54 @@ function union(a: SessionPlan, b: SessionPlan, ticks: Ticks): PlannedExercise[] 
 /**
  * The session served on a day. With no second session and no time limit this is the plan's session untouched.
  * The selection never depends on today's ticks, so it holds still while you train; whatever was ticked outside it
- * always stays in, so nothing done is ever lost from the week's numbers.
+ * always stays in, so nothing done is ever lost from the week's numbers. A day that is finished is a record: it stays
+ * what it was, whatever is logged later.
  */
 export function serveSession(input: ServeInput): SessionPlan {
-  const { extra: wanted, fit, asOf, ...own } = input;
-  const m = own.mods;
-  const day = own.data.days.get(own.date);
+  const { extra: wanted, fit, asOf, ...given } = input;
+  const day = given.data.days.get(given.date);
   const ticks = day?.session ?? {};
   const named = namedRows(ticks);
-  // One hotel session, one recovery day: nothing to double there.
-  const extra = m.travel || m.recovery || m.rest || !own.code ? null : (wanted ?? null);
-  /** A finished day whose ticks are the whole record. */
-  const recorded = !!day?.exact && dayFinished(day, extra);
-  if (!extra && fit?.min == null && !recorded && !named.length) return buildSession(own);
+  const again = reopened(day, given.code);
+  const then = modsThen(day, given.mods);
+  /** Told to stop with sets done already: they are the session, still to be finished. */
+  const halt = given.code && !day?.sessionDone && Object.entries(ticks).some(([k, n]) => n > 0 && (codeOf(k) || k.startsWith('HIIT:'))) ? buildSession({ ...given, mods: again ? then : given.mods }) : null;
+  const halted = !!halt && stops(halt);
+  const m = again || halted || (!!wanted && dayFinished(day, wanted)) ? then : given.mods;
+  // One hotel session, one recovery day: nothing to double there, unless both were trained already.
+  const begun = !!wanted && (dayFinished(day, wanted) || Object.entries(ticks).some(([k, n]) => n > 0 && codeOf(k) === wanted));
+  const extra = !given.code || m.recovery || m.rest || (m.travel && !begun) ? null : (wanted ?? null);
+  /** A day with its own record: the list it was finished with, or the ticks that are all of it. */
+  const recorded = halted || (dayFinished(day, extra) && (!!day?.exact || !!listOf(day)));
+  const own = { ...given, mods: recorded || again ? then : given.mods };
+  /** The plan's session, with every tick on the exercise it was made for. Opened again, it is the list it was. */
+  const plan = (input: BuildInput): SessionPlan => {
+    const p = buildSession(input);
+    const exercises = asTicked(day, p.exercises);
+    return { ...p, exercises: again ? ownList(day, exercises) : exercises };
+  };
+  const earlier = (e: PlannedExercise, sets: number): PlannedExercise => ({ ...e, sets, changes: [...e.changes, EARLIER] });
+  const asDone = (list: PlannedExercise[]) => list.map((e) => earlier(e, Math.min(e.sets, ticks[e.key])));
+  const notIn = (skipped: SessionPlan['skipped'], list: PlannedExercise[]) => skipped.filter((s) => !list.some((e) => e.name === s.name));
+  if (!extra && fit?.min == null && !recorded && !named.length) {
+    const p = plan(own);
+    if (stops(p)) return p;
+    const { rows, lost } = withLost(own, p.exercises);
+    return { ...p, exercises: [...rows, ...asDone(lost)], skipped: notIn(p.skipped, lost) };
+  }
 
-  const base = buildSession(extra ? { ...own, paired: true } : own);
-  if (!base.code || base.mods.recovery || base.mods.rest) return base;
-  const second = extra ? buildSession({ ...own, code: extra, tests: [], paired: true }) : null;
+  const built = plan(extra ? { ...own, paired: true } : own);
+  // A day that says stop, once trained, is still what was trained.
+  const base = recorded && stops(built) ? buildSessionCore(own) : built;
+  if (!base.code || stops(base)) return base;
+  const second = extra ? plan({ ...own, code: extra, tests: [], paired: true }) : null;
+  // The first session was finished before the second joined: its record stands, only the second is still to do.
+  const second2do = !!second && !!day?.sessionDone;
+  const first = (second2do && keptRows({ ...own, mods: then }, base.exercises, [base.code])?.filter((e) => codeOf(e.key) !== extra)) || base.exercises;
   // Goal sets kept by name replace the week's fill for the same exercise.
-  const rows = (second ? union(base, second, ticks) : fit?.min != null ? once(base.exercises, ticks) : base.exercises).filter((e) => !(e.key.startsWith('GOAL:') && ticks[keptKey(e.name)]));
+  const listed = (second ? union({ ...base, exercises: first }, second, ticks) : fit?.min != null ? once(first, ticks) : first).filter((e) => !(e.key.startsWith('GOAL:') && ticks[keptKey(e.name)]));
+  const { rows, lost } = withLost(own, (recorded && keptRows(own, listed, [base.code, extra])) || listed);
+  const empty = second ? [base.code, second.code as SessionCode].filter((c) => !rows.some((e) => codeOf(e.key) === c)) : [];
   const shape: SessionPlan = second
     ? {
         ...base,
@@ -459,11 +492,17 @@ export function serveSession(input: ServeInput): SessionPlan {
         notes: [...new Set([...base.notes, ...second.notes])],
         feedbackLifts: [...new Set([...base.feedbackLifts, ...second.feedbackLifts])],
         code2: extra as SessionCode,
+        ...(empty.length ? { empty } : {}),
       }
     : base;
 
   if (recorded) {
-    const done = [...rows, ...named].filter((e) => (ticks[e.key] ?? 0) > 0).map((e) => ({ ...e, sets: Math.min(e.sets, ticks[e.key]) }));
+    const all = [...rows, ...lost];
+    all.push(...named.filter((e) => !all.some((x) => x.key === e.key)));
+    // Finished the usual way: the whole session, with nothing it holds called left out.
+    if (!day?.exact && !halted) return { ...shape, exercises: all, skipped: notIn(shape.skipped, all) };
+    const done = all.filter((e) => (ticks[e.key] ?? 0) > 0).map((e) => ({ ...e, sets: Math.min(e.sets, ticks[e.key]) }));
+    if (halted) return { ...shape, focus: 'No more lifting today. What you did stays: finish the session as it is.', exercises: done, skipped: [], feedbackLifts: [], notes: halt.notes, cardio: halt.cardio, mobility: halt.mobility };
     const short: Partial<SessionPlan> = second || fit?.min == null ? {}
       : fit.style === 'hiit' && done.some((e) => e.key.startsWith('HIIT:')) ? { kind: 'HIIT circuit', focus: 'Light weights, in rounds. A round counts as half a set.' }
         : { kind: `${shape.kind} · short` };
@@ -471,9 +510,8 @@ export function serveSession(input: ServeInput): SessionPlan {
   }
 
   const logged = new Set(live(own.data.weights).filter((w) => w.date === own.date && !w.assumed).map((w) => w.exercise));
-  const earlier = (e: PlannedExercise, sets: number): PlannedExercise => ({ ...e, sets, changes: [...e.changes, EARLIER] });
-  /** Named rows done today that are not in the list yet. */
-  const withNamed = (list: PlannedExercise[]) => [...list, ...named.filter((e) => !list.some((x) => x.key === e.key)).map((e) => earlier(e, e.sets))];
+  /** With whatever else was done today: rows the list no longer has, and rows kept by name. */
+  const withNamed = (list: PlannedExercise[]) => [...list, ...asDone(lost), ...named.filter((e) => !list.some((x) => x.key === e.key)).map((e) => earlier(e, e.sets))];
 
   const need = weekNeed(own.date, own.data, asOf);
   if (!second && fit?.style === 'hiit' && fit.min != null && !noCircuit(base.code, own)) {
@@ -485,8 +523,6 @@ export function serveSession(input: ServeInput): SessionPlan {
     return { ...c, exercises: withNamed([...c.exercises, ...before]) };
   }
 
-  // The first session was finished before the second joined: its record stands, only the second is still to do.
-  const second2do = !!second && !!day?.sessionDone;
   const had = (e: PlannedExercise) => (second2do && codeOf(e.key) !== extra ? Math.min(e.sets, performedSets(day, e)) : Math.min(e.sets, fit?.had?.[e.key] ?? 0));
   const lead = (e: PlannedExercise) => {
     const mine = rows.filter((x) => codeOf(x.key) === codeOf(e.key));
@@ -495,8 +531,8 @@ export function serveSession(input: ServeInput): SessionPlan {
   const items: Item[] = rows.map((e) => ({ e, full: second2do && codeOf(e.key) !== extra ? had(e) : e.sets, sets: had(e), had: had(e), lead: lead(e) }));
   const budgets: readonly (number | null)[] = second && !fit ? MIX_MIN : [fit?.min ?? null];
   const budget = budgets[0];
-  // One session that fits as written, or no limit at all: nothing to choose.
-  if (!second && (budget == null || sessionMinutes(items.filter((it) => it.full > it.had).map((it) => ({ ...it.e, sets: it.full - it.had }))) <= budget)) return { ...base, exercises: withNamed(rows) };
+  // One session that fits as written, or no limit at all: nothing to choose. Cut to the time once, it stays a short one.
+  if (!second && !(again && budget != null) && (budget == null || sessionMinutes(items.filter((it) => it.full > it.had).map((it) => ({ ...it.e, sets: it.full - it.had }))) <= budget)) return { ...base, exercises: withNamed(rows) };
 
   const strength = own.pos.tpl === 'S';
   if (budget == null) for (const it of items) it.sets = it.full;
@@ -520,12 +556,13 @@ export function serveSession(input: ServeInput): SessionPlan {
   const groups = pairUp(left(inOrder(items, !!second)));
   const minutes = Math.round(minutesOf(groups, !(budget != null && budget <= SHORT_MIN)));
   const lifts = new Set(items.filter((it) => it.sets > it.had && it.e.role === 'main').map((it) => it.e.lift));
+  const exercises = withNamed([...labelled(groups, show), ...items.filter((it) => it.sets && it.sets <= it.had).map((it) => earlier(it.e, it.sets))]);
   return {
     ...shape,
     kind: second ? `${second2do ? 'Second session' : 'Two sessions, mixed'} · about ${minutes} min` : `${shape.kind} · about ${minutes} min`,
     focus: groups.some((g) => g.b) ? 'Pairs share one rest: a set of A1, a set of A2, then rest.' : shape.focus,
-    exercises: withNamed([...labelled(groups, show), ...items.filter((it) => it.sets && it.sets <= it.had).map((it) => earlier(it.e, it.sets))]),
-    skipped: [...shape.skipped, ...items.filter((it) => !it.sets && it.full > 0).map((it) => ({ name: it.e.name, why: whyLeft(it.e, need, got, !!second) }))],
+    exercises,
+    skipped: [...notIn(shape.skipped, exercises), ...items.filter((it) => !it.sets && it.full > 0).map((it) => ({ name: it.e.name, why: whyLeft(it.e, need, got, !!second) }))],
     feedbackLifts: shape.feedbackLifts.filter((l) => lifts.has(l)),
     minutes,
   };

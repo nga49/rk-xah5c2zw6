@@ -9,7 +9,7 @@ import type { ISODate } from '../../plan/types';
 import { applyAction } from '../../state/actions';
 import { toast } from '../../state/hooks';
 import { Card, Field, NumInput, Seg, SectionTitle } from '../../ui/kit';
-import { deleteLocalPhoto, saveLocalPhoto, saveRecord } from '../actions';
+import { addProtein, deleteLocalPhoto, saveLocalPhoto, saveRecord } from '../actions';
 import { currentMode, MODE_WORD, moduleOffset, offsetFor, planMode, proteinId, proteinOn, proteinTarget, proteinWeek, suggestedMode, type Mode } from '../fuel';
 import { mindsetId, mindsetOn } from '../mind';
 import type { LocalPhoto } from '../model';
@@ -59,9 +59,6 @@ function FuelCard({ data, date }: { data: Data; date: ISODate }) {
   const plan = planMode(date, data);
   const suggestion = suggestedMode(date, data);
   const [grams, setGrams] = useState<number | undefined>();
-  const addProtein = async (g: number) => {
-    await saveRecord<'protein'>({ id: proteinId(date), kind: 'protein', date, grams: Math.max(0, eaten + g) });
-  };
   const switchMode = async (next: Mode) => {
     if (next === mode) return;
     const needed = offsetFor(next, date, data) - moduleOffset(date, data);
@@ -77,7 +74,7 @@ function FuelCard({ data, date }: { data: Data; date: ISODate }) {
       <div className="small" style={{ marginTop: 8 }}>Protein today: <b>{eaten} g</b> of {target.grams} g</div>
       <div className="tiny muted">{target.why}{week.logged ? ` On target ${week.hit} of ${week.logged} logged days this week.` : ''}</div>
       <div className="row" style={{ gap: 6, marginTop: 8, flexWrap: 'wrap' }}>
-        {[20, 30, 40].map((g) => <button key={g} className="btn" onClick={() => void addProtein(g)}>+{g} g</button>)}
+        {[20, 30, 40].map((g) => <button key={g} className="btn" onClick={() => void addProtein(date, g)}>+{g} g</button>)}
         <div className="grow" style={{ minWidth: 120 }}><NumInput value={grams} onChange={setGrams} unit="g" label="Protein grams" min={0} /></div>
         <button className="btn" disabled={!grams} onClick={() => void (grams ? saveRecord<'protein'>({ id: proteinId(date), kind: 'protein', date, grams }).then(() => setGrams(undefined)) : null)}>Set</button>
       </div>

@@ -38,7 +38,7 @@ Everything is derived from raw logs on each render, so state never drifts and ev
 | Table | Key | Content |
 |---|---|---|
 | `profile` | `me` | name, height, birth year, goal, injuries, rules, start date, units, PIN hash and salt, gym options, dumbbell step, calibration reset date |
-| `days` | date | check-in, readiness snapshot, override, tasks, steps, mobility, session sets, second session, time chosen, travel mode, feedback (RPE, main lift feel), notes |
+| `days` | date | check-in, readiness snapshot, override, tasks, steps, mobility, session sets and the exercises behind them, weights being typed, second session, time chosen, travel mode, feedback (RPE, main lift feel), notes |
 | `cardio` | uuid | date, type, minutes, avg HR, feel |
 | `maxes` | uuid | date, lift, kg, reps, e1RM, source `test` or `benchmark` |
 | `body` | uuid | date, weight, body fat and source, waist, photo ids |
@@ -86,13 +86,24 @@ Deletes are soft (`deleted: true`) so a restore or merge never brings a deleted 
 ## Two sessions and short days
 
 - **Identity rule**: `serveSession` (`compose.ts`) returns `buildSession` untouched unless the day has a second session, a chosen length or named rows. New fields on `DayView`, `SessionPlan` and `PlannedExercise` are absent when unused, so the golden fingerprints prove that every other day is the same.
-- **Stored**: only choices and ticks. A second session is `extra` on the week's swap event; the length is `fit` on the day; a finished day stores its sets (`exact: true`, `sessionCode`, `sessionCode2`). The mix itself is computed again on each render.
+- **Stored**: only choices and ticks. A second session is `extra` on the week's swap event; the length is `fit` on the day; a finished day stores its sets (`exact: true`, `sessionCode`, `sessionCode2`) and its list (see below). Until then the mix is computed again on each render.
 - **Selection** (`need.ts`, `compose.ts`): what the week still needs per muscle (target minus what the other days give, plus the second day), then the most value per estimated minute. It never depends on today's ticks, so the list holds still while training; ticked rows always stay in.
 - **Pairs**: only small exercises for different muscles that can share a spot. Heavy lifts are never paired. In a Strength block they also go in first.
 - **Circuit** (`circuit.ts`): stations are library exercises checked against the day's pain rules, injuries and kit. Rows are named in their key (`HIIT:<exercise>`), so the ticks alone bring them back; their weights are never logged.
-- **Counting**: a round is half a set (`counts`); a day with `exact` counts ticks only.
+- **Counting**: a round is half a set (`counts`); a day with `exact` counts ticks only. Finishing counts every session with something done of it (`countedSessions`); one that an injury leaves nothing of (`SessionPlan.empty`) goes with the other. When exercises were skipped the sheet asks. `sessionsOn` is the one place that says which two sessions a day holds, whichever was done first.
 - **Heuristics, not evidence**: minutes per exercise, the packing weights, about 90 minutes for a mix (up to 105 when that closes the week), half a set per round. They are named as such in the code.
 - **Module link**: these files read the exercise-to-muscle table and the set counter in `src/recovery` whether the module is on or off; they are listed by name in `tests/recovery-guards.test.ts`.
+
+## What a day keeps (`trained.ts`)
+
+- **A tick is a key and a number; `trained.rows` says what it stood for**: the exercise and the sets asked, stored with the tick. When the plan changes halfway, a key now used by another exercise gives way (`asTicked`: the new row becomes `REC:<key>`) and an exercise no longer on the list comes back as "Done earlier" (`withLost`).
+- **Finish stores the whole list and the day's type** (`trained.type`). From then on the day is read from it (`keptRows`), whatever is logged later. Reopened, it is the same list (`ownList`) until a new check-in, type, session or time is chosen (`replanned`).
+- **Days without a list** (finished before it existed) are rebuilt from the plan as before. Those written down set by set also keep every ticked set and exercise.
+- **Paused from a day already trained**: that day keeps its sessions (`hasSessions`); the pause and its dates are as before.
+- **Weights**: `typed` on the day holds what was typed, by exercise. It becomes a row in `weights` when the exercise is done. Fields save after 0.7 s, on blur, on leaving the screen and when the app goes to the background (`useSaveSoon`, `useOnLeave`).
+- **Writes**: anything that reads before it writes runs in one transaction (`atomic`, `patchDay`), so fast taps cannot overwrite each other.
+- **Storage that stops answering** (`guard.ts`; WebKit can end it while an app is in the background, reproduced in WebKitGTK, not on a phone): checked when the app is shown again, when the database closes and after a failed write; one reload, then a message.
+- Tests: `kept.test.ts` logs every kind of change halfway and after Finish and compares the day; `saving.test.ts` covers taps, weights and storage.
 
 ## Injury and recovery module (src/recovery, off by default)
 

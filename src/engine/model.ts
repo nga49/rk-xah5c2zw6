@@ -67,6 +67,13 @@ export interface Fit {
   had?: Record<string, number>;
 }
 
+/** What the ticks of a day stand for: the exercise behind each key, and the sets asked. */
+export interface Trained {
+  /** The day's type, written at Finish. With it the rows are the session's whole list; without it, what was ticked so far. */
+  type?: SessionType;
+  rows: { key: string; name: string; sets: number }[];
+}
+
 export interface DayRecord extends Rec {
   /** The local date. */
   id: ISODate;
@@ -79,6 +86,8 @@ export interface DayRecord extends Rec {
   mobilityMin?: number;
   /** Sets ticked per exercise key. */
   session?: Record<string, number>;
+  /** Weight typed per exercise, in kg: kept from the moment it is typed, logged once the exercise is done. */
+  typed?: Record<string, number>;
   sessionDone?: boolean;
   /** Session code actually served (after swaps), stored when the session is finished. */
   sessionCode?: SessionCode | null;
@@ -88,8 +97,10 @@ export interface DayRecord extends Rec {
   fit?: Fit | null;
   /** The set ticks are the whole record: a row without ticks was not done (days with two sessions or a fitted one). */
   exact?: boolean;
+  /** The exercises behind the ticks, and at Finish the session as it was trained. */
+  trained?: Trained | null;
   /** The day as it was before a second session was added to it afterwards, to take that back exactly. */
-  before?: Pick<DayRecord, 'session' | 'exact' | 'fit'> | null;
+  before?: Pick<DayRecord, 'session' | 'exact' | 'fit' | 'trained'> | null;
   travelMode?: boolean;
   feedback?: { rpe?: number; lifts?: Partial<Record<LiftKey, Feel>> };
   code?: boolean[];

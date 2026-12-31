@@ -48,7 +48,7 @@ export function sessionsOn(date: ISODate, data: Data): { code: SessionCode | nul
   const code = scheduledCode(date, data);
   const extra = scheduledExtra(date, data);
   const rec = data.days.get(date);
-  if (!done(rec) || !rec?.exact || !rec.sessionCode) return { code, extra };
+  if (!done(rec) || !(rec?.exact || rec?.trained?.type) || !rec.sessionCode) return { code, extra };
   const other = extra ? [code, extra].find((c) => c !== rec.sessionCode) : null;
   return { code: rec.sessionCode, extra: rec.sessionCode2 ?? other ?? null };
 }

@@ -1,5 +1,40 @@
 # Changelog
 
+## Everything you did stays on record
+
+Fixes first seen on a day with two sessions; most of them also concern ordinary days. The plan, its dates, loads and look do not change, and the golden fingerprints are the same.
+
+**Two sessions**
+
+- Finishing counts every session with something done of it. Before, one with less than half its sets ticked stayed open, and its own Finish button could not close it.
+- When it is not clear (exercises skipped, or nothing of one session on the list), Finish asks what counts as done: both, or only one.
+- A session that an injury leaves nothing of counts together with the other one, as it does on a day of its own.
+- This week and the second-session sheet name the session still to do. When only the added one was done, they showed that one twice, as if the day were complete.
+- A second session finished later on its own counts all the sets it asks then, not the fewer ones it had in the mix.
+
+**Weights and sets, on any day**
+
+- A weight can be typed at any moment: before the sets, between them, after the last one, or without ticking any. It is kept as it is typed and goes into the log once the exercise is done. Before, one typed after the last set, or before a set and followed by closing the app, was lost without a word.
+- Taps that come faster than the screen are all stored: sets, protein, mobility, warm-up sets.
+- The big tick marks every set, also when some were ticked before, and takes a mistake back.
+- An iPhone can end the storage of an app it holds in the background. Taps were then lost until the app was opened again. The app now notices, loads itself again once, and says so if that does not help. The rest timer keeps running.
+
+**A trained day stays as it was trained**
+
+- Finish writes down the exercises with their sets. A check-in, an injury, a trip or a healed area logged later is for the next days: it no longer hides, renames or recounts what was done.
+- Pausing the plan from a day already trained keeps that session on the day and in the week. The pause itself is the same as before.
+- Halfway through, every set done stays with its exercise. What the day no longer asks for is under "Done earlier". When the day says stop, what was done can still be finished as it is.
+- Reopen shows the same list again. A new check-in, type, second session or time chosen after that is followed for what is still to do.
+
+**Putting a past day right**
+
+- Today, a day in "Last 14 days", "Sets and weights": every exercise of that day, to tap the sets done and type the weights used.
+
+**Data**
+
+- New optional fields on a day only: `typed` (weights being typed) and `trained` (the exercises behind the ticks). No table or version change, nothing old is rewritten, and backups carry them.
+- Days finished before this keep reading as they did.
+
 ## Two sessions in one day, and short days
 
 Both are choices for one day. A day where neither is used is exactly the plan as before: the golden fingerprints did not change.
